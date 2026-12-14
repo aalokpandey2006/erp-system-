@@ -1,0 +1,148 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function currentUserDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (currentUserDoc().data.role == 'super_admin' || currentUserDoc().data.role == 'SUPER_ADMIN');
+    }
+
+    function isAdminOrAbove() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (
+          currentUserDoc().data.role == 'super_admin' ||
+          currentUserDoc().data.role == 'SUPER_ADMIN' ||
+          currentUserDoc().data.role == 'admin' ||
+          currentUserDoc().data.role == 'ADMIN'
+        );
+    }
+
+    function isValidCoords(c) {
+      return c is map &&
+        c.lat is number && c.lat >= -90 && c.lat <= 90 &&
+        c.lng is number && c.lng >= -180 && c.lng <= 180;
+    }
+
+    // Multi-zone geofences: readable by signed-in workers/admins, writable only by Super Admin
+    match /settings/geofences {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // Validated stock movement logs
+    match /logs/{logId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.quantity is number &&
+        request.resource.data.quantity > 0 &&
+        request.resource.data.worker is string &&
+        request.resource.data.worker.size() > 0 &&
+        (request.resource.data.action == 'PRODUCTION' || request.resource.data.action == 'DELIVERY') &&
+        isValidCoords(request.resource.data.coords);
+      allow update, delete: if isSuperAdmin();
+    }
+
+    // Production entry/exit shift logs
+    match /production_tasks/{taskId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() &&
+        request.resource.data.employeeName is string &&
+        request.resource.data.employeeName.size() > 0 &&
+        request.resource.data.qrCode is string &&
+        request.resource.data.status == 'IN_PROGRESS' &&
+        isValidCoords(request.resource.data.coords);
+      allow update: if isSignedIn() &&
+        (isAdminOrAbove() ||
+          (resource.data.status == 'IN_PROGRESS' &&
+           request.resource.data.status == 'COMPLETED' &&
+           request.resource.data.durationMinutes is number &&
+           request.resource.data.durationMinutes >= 1));
+      allow delete: if isSuperAdmin();
+    }
+
+    // Member Payment Ledger Receipts (append-only; Super Admin writes, Admin read-only)
+    // Production prerequisite: authenticate users via Firebase Auth and map request.auth.uid to users/{uid}.
+    match /member_transactions/{txId} {
+      allow read: if isAdminOrAbove() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create: if isSuperAdmin() &&
+        request.resource.data.memberId is string &&
+        request.resource.data.memberId.size() > 0 &&
+        request.resource.data.kind in ['wagePayment', 'loan', 'loanPayment', 'expense', 'expensePayment', 'adjustment', 'reversal'] &&
+        request.resource.data.amountPaise is int &&
+        request.resource.data.amountPaise > 0 &&
+        request.resource.data.date is string &&
+        request.resource.data.method is string;
+      // Only allow marking reversedByEventId when creating a linked reversal receipt
+      allow update: if isSuperAdmin() &&
+        !('reversedByEventId' in resource.data) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reversedByEventId']) &&
+        request.resource.data.reversedByEventId is string;
+      allow delete: if false;
+    }
+
+    // Cumulative per-member payment/loan/expense totals updated atomically alongside member_transactions
+    match /member_payment_totals/{memberId} {
+      allow read: if isAdminOrAbove() || (isSignedIn() && resource.data.memberUid == request.auth.uid);
+      allow create, update: if isSuperAdmin() &&
+        request.resource.data.memberId == memberId &&
+        request.resource.data.wagesPaise is int &&
+        request.resource.data.loansPaise is int &&
+        request.resource.data.expensesPaise is int;
+      allow delete: if false;
+    }
+
+    // Out-for-Delivery client orders & Warehouse stock
+    match /inventory/{itemId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAdminOrAbove();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /warehouse/{catId} {
+      allow read: if isAdminOrAbove();
+      allow write: if isSuperAdmin();
+    }
+
+    // Team directory, task tracker & legacy work hour logs
+    match /tracker_members/{memberId} {
+      allow read: if isAdminOrAbove();
+      allow write: if isSuperAdmin();
+    }
+
+    match /tracker_tasks/{taskId} {
+      allow read: if isAdminOrAbove();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /hours_logs/{logId} {
+      allow read: if isAdminOrAbove();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    // System design & notification settings (Admin/Signed-in read; Super Admin write)
+    match /settings/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isSuperAdmin();
+    }
+
+    // User directory and roles (Admin/Super Admin read; Super Admin only for role/alert edits)
+    match /users/{userId} {
+      allow read: if isAdminOrAbove() || (isSignedIn() && request.auth.uid == userId);
+      allow create: if isSignedIn() &&
+        request.auth.uid == userId &&
+        request.resource.data.role == 'user' &&
+        !('password' in request.resource.data);
+      allow update: if isSuperAdmin() && !('password' in request.resource.data);
+      allow delete: if false;
+    }
+  }
+}

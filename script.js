@@ -1,6 +1,10 @@
 // ===========================
-// FIREBASE CONFIGURATION
+// FIREBASE CONFIGURATION & OFFLINE TESTING MODE
 // ===========================
+// Set FIREBASE_CONNECTED = true to connect to live Firebase Firestore
+const FIREBASE_CONNECTED = true;
+const OFFLINE_DB_STORAGE_KEY = 'worksync_offline_db_v1';
+
 const firebaseConfig = {
     apiKey: "AIzaSyAwq2CmeWz3dyQhsKQ6dmDldqOKWaRUBQ0",
     authDomain: "inventoryapp-395f6.firebaseapp.com",
@@ -11,8 +15,33 @@ const firebaseConfig = {
     measurementId: "G-PSC8MSEHFL"
 };
 
-firebase.initializeApp(firebaseConfig);
-const db = firebase.firestore();
+let db = null;
+
+function isUsingLiveFirestore() {
+    return FIREBASE_CONNECTED && typeof firebase !== 'undefined' && typeof firebase.firestore === 'function';
+}
+
+function fsIncrement(n) {
+    if (isUsingLiveFirestore() || (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.__isVerifyHarnessMock)) {
+        return firebase.firestore.FieldValue.increment(n);
+    }
+    return { __fsOp: 'increment', value: Number(n) || 0 };
+}
+
+function fsServerTimestamp() {
+    if (isUsingLiveFirestore() || (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.__isVerifyHarnessMock)) {
+        return firebase.firestore.FieldValue.serverTimestamp();
+    }
+    return { __fsOp: 'serverTimestamp' };
+}
+
+function fsTimestampFromDate(pickedDate) {
+    if (isUsingLiveFirestore() || (typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.__isVerifyHarnessMock)) {
+        return firebase.firestore.Timestamp.fromDate(pickedDate);
+    }
+    const ms = pickedDate instanceof Date ? pickedDate.getTime() : Date.now();
+    return { __fsType: 'timestamp', ms };
+}
 
 // ===========================
 // CONSTANTS
@@ -39,6 +68,384 @@ const DEFAULT_WAREHOUSE_DOC = {
     lastUpdatedBy:   '',
 };
 
+/**
+ * LocalStorage-backed Firestore adapter so UI, auth, Task Tracker, Wages,
+ * and Member Payments run cleanly offline with zero live Firebase network calls.
+ */
+function createOfflineFirestoreSandbox(storageKey = OFFLINE_DB_STORAGE_KEY) {
+    const colListeners = {};
+    const dayLabels = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
+
+    function buildSeedStore(existingUsers = null) {
+        const now = new Date();
+        const yyyy = now.getFullYear();
+        const mm = now.getMonth();
+        const dd = now.getDate();
+        const pad2 = n => String(n).padStart(2, '0');
+        const todayIso = `${yyyy}-${pad2(mm + 1)}-${pad2(dd)}`;
+        const todayLabel = `${dayLabels[now.getDay()]} ${dd}`;
+        const nowMs = now.getTime();
+
+        const users = existingUsers && Object.keys(existingUsers).length > 0
+            ? existingUsers
+            : {
+                aalok: { username: 'aalok', password: 'password123', role: 'super_admin', receivesNotifications: true, createdAt: { __fsType: 'timestamp', ms: nowMs } },
+                admin: { username: 'admin', password: 'password123', role: 'admin', receivesNotifications: true, createdAt: { __fsType: 'timestamp', ms: nowMs - 60000 } },
+                worker: { username: 'worker', password: 'password123', role: 'user', receivesNotifications: true, createdAt: { __fsType: 'timestamp', ms: nowMs - 120000 } }
+            };
+
+        const warehouse = {};
+        WAREHOUSE_CATEGORIES.forEach(cat => {
+            warehouse[cat.id] = {
+                ...DEFAULT_WAREHOUSE_DOC,
+                stockRemaining: 45,
+                rawMaterialsInInventory: 25,
+                productionRatePerDay: 20,
+                outForDelivery: cat.id === 'dishwasher' ? 5 : 0
+            };
+        });
+
+        return {
+            nextId: 100,
+            seededApp: true,
+            collections: {
+                users,
+                warehouse,
+                inventory: {
+                    inv_sample_1: {
+                        category: 'Dishwasher',
+                        productName: 'Dishwasher 5L Can',
+                        quantity: 5,
+                        clientName: 'Sample Client',
+                        phone: '9800000001',
+                        address: 'Local Sandbox Address',
+                        assignedDelivery: 'Diya Shah',
+                        priority: 'Normal',
+                        status: 'Pending',
+                        addedBy: 'aalok',
+                        order: 1,
+                        createdAt: nowMs - 50000
+                    }
+                },
+                settings: {
+                    notifications: { adminEmail: 'admin@worksync.local', enabled: true },
+                    design: { content: '# WorkSync Design Notes (Offline Test Mode)\n' }
+                },
+                tracker_members: {
+                    'EMP-001': { name: 'Aarav Shah', role: 'Production', createdAt: nowMs - 500000 },
+                    'EMP-002': { name: 'Diya Shah', role: 'Delivery', createdAt: nowMs - 400000 },
+                    'EMP-003': { name: 'Ishaan Shah', role: 'Production', createdAt: nowMs - 300000 },
+                    'EMP-004': { name: 'Meera Shah', role: 'Packaging', createdAt: nowMs - 200000 },
+                    'EMP-005': { name: 'Kabir Shah', role: 'Driver', createdAt: nowMs - 100000 }
+                },
+                tracker_tasks: {
+                    task_aarav_1: {
+                        memberId: 'EMP-001', memberName: 'Aarav Shah', name: 'Batch Production Shift',
+                        status: 'Completed', wageCategory: 'production', hours: 16, hasVehicle: false,
+                        commissionAmount: 0, calculatedCost: 5000, paymentStatus: 'pending',
+                        dateStr: todayLabel, dayNum: dd, month: mm, year: yyyy, isoDate: todayIso,
+                        createdAt: nowMs - 90000, updatedAt: nowMs - 90000
+                    },
+                    task_diya_1: {
+                        memberId: 'EMP-002', memberName: 'Diya Shah', name: 'Local Route Delivery',
+                        status: 'Completed', wageCategory: 'delivery', hasVehicle: false, hours: 5,
+                        commissionAmount: 0, calculatedCost: 750, paymentStatus: 'pending',
+                        dateStr: todayLabel, dayNum: dd, month: mm, year: yyyy, isoDate: todayIso,
+                        createdAt: nowMs - 80000, updatedAt: nowMs - 80000
+                    },
+                    task_ishaan_1: {
+                        memberId: 'EMP-003', memberName: 'Ishaan Shah', name: 'Bottle Filling Shift',
+                        status: 'Completed', wageCategory: 'production', hours: 8, hasVehicle: false,
+                        commissionAmount: 0, calculatedCost: 2400, paymentStatus: 'pending',
+                        dateStr: todayLabel, dayNum: dd, month: mm, year: yyyy, isoDate: todayIso,
+                        createdAt: nowMs - 70000, updatedAt: nowMs - 70000
+                    }
+                },
+                member_payment_totals: {
+                    'EMP-001': { memberId: 'EMP-001', wagesPaise: 0, expensesPaise: 12000, loansPaise: 100000 }
+                },
+                member_transactions: {}
+            }
+        };
+    }
+
+    function readStore() {
+        let parsed = null;
+        try {
+            const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+            if (raw) parsed = JSON.parse(raw);
+        } catch (e) {
+            parsed = null;
+        }
+        if (!parsed || !parsed.collections || !parsed.seededApp) {
+            const existingUsers = parsed && parsed.collections && parsed.collections.users ? parsed.collections.users : null;
+            const seeded = buildSeedStore(existingUsers);
+            writeStore(seeded);
+            return seeded;
+        }
+        return parsed;
+    }
+
+    function writeStore(store) {
+        try {
+            if (typeof localStorage !== 'undefined') {
+                localStorage.setItem(storageKey, JSON.stringify(store));
+            }
+        } catch (e) {
+            console.warn('Offline sandbox persistence error:', e);
+        }
+    }
+
+    function hydrateValue(val) {
+        if (val && typeof val === 'object') {
+            if (val.__fsType === 'timestamp') {
+                const ms = Number(val.ms) || Date.now();
+                return { toDate: () => new Date(ms), toMillis: () => ms, valueOf: () => ms };
+            }
+            if (Array.isArray(val)) return val.map(hydrateValue);
+            const out = {};
+            Object.keys(val).forEach(k => { out[k] = hydrateValue(val[k]); });
+            return out;
+        }
+        return val;
+    }
+
+    function applyFieldOps(existingObj, patchObj) {
+        const next = existingObj ? JSON.parse(JSON.stringify(existingObj)) : {};
+        Object.keys(patchObj || {}).forEach(k => {
+            const v = patchObj[k];
+            if (v && typeof v === 'object' && v.__fsOp === 'increment') {
+                next[k] = (Number(next[k]) || 0) + (Number(v.value) || 0);
+            } else if (v && typeof v === 'object' && v.__fsOp === 'serverTimestamp') {
+                next[k] = { __fsType: 'timestamp', ms: Date.now() };
+            } else if (v && typeof v === 'object' && typeof v.toDate === 'function' && v.__fsType === undefined) {
+                next[k] = { __fsType: 'timestamp', ms: v.toDate().getTime() };
+            } else if (v !== undefined) {
+                next[k] = JSON.parse(JSON.stringify(v));
+            }
+        });
+        return next;
+    }
+
+    function sortComparatorVal(v) {
+        if (v === undefined || v === null) return '';
+        if (typeof v === 'object' && v.__fsType === 'timestamp') return Number(v.ms) || 0;
+        if (typeof v === 'object' && typeof v.toMillis === 'function') return v.toMillis();
+        return v;
+    }
+
+    function buildQuerySnapshot(colName, filters, orderByCfg, limitCount, store) {
+        const col = store.collections[colName] || {};
+        let entries = Object.entries(col);
+        filters.forEach(({ field, op, val }) => {
+            entries = entries.filter(([, data]) => (op === '==' ? data && data[field] === val : true));
+        });
+        if (orderByCfg && orderByCfg.field) {
+            const dir = orderByCfg.dir === 'desc' ? -1 : 1;
+            entries.sort(([, a], [, b]) => {
+                const av = sortComparatorVal(a ? a[orderByCfg.field] : null);
+                const bv = sortComparatorVal(b ? b[orderByCfg.field] : null);
+                if (av < bv) return -1 * dir;
+                if (av > bv) return 1 * dir;
+                return 0;
+            });
+        }
+        if (typeof limitCount === 'number') {
+            entries = entries.slice(0, limitCount);
+        }
+        const docs = entries.map(([id, rawData]) => ({
+            id,
+            exists: true,
+            ref: makeDocRef(colName, id),
+            data: () => hydrateValue(rawData)
+        }));
+        return {
+            empty: docs.length === 0,
+            size: docs.length,
+            docs,
+            forEach: (fn) => docs.forEach(fn)
+        };
+    }
+
+    function emitCollection(colName) {
+        const subs = colListeners[colName] || [];
+        if (subs.length === 0) return;
+        const store = readStore();
+        subs.forEach(sub => {
+            try {
+                sub.cb(buildQuerySnapshot(colName, sub.filters, sub.orderByCfg, sub.limitCount, store));
+            } catch (e) {
+                if (typeof sub.errCb === 'function') sub.errCb(e);
+            }
+        });
+    }
+
+    function makeDocRef(colName, docId) {
+        const resolvedId = docId || (() => {
+            const store = readStore();
+            store.nextId = (store.nextId || 100) + 1;
+            writeStore(store);
+            return `local_${colName}_${store.nextId}`;
+        })();
+        const ref = {
+            __col: colName,
+            id: resolvedId,
+            get: async () => {
+                const store = readStore();
+                const col = store.collections[colName] || {};
+                const raw = col[resolvedId];
+                return raw
+                    ? { exists: true, id: resolvedId, ref, data: () => hydrateValue(raw) }
+                    : { exists: false, id: resolvedId, ref, data: () => undefined };
+            },
+            set: async (data, opts = {}) => {
+                const store = readStore();
+                if (!store.collections[colName]) store.collections[colName] = {};
+                const prev = opts && opts.merge ? store.collections[colName][resolvedId] : null;
+                store.collections[colName][resolvedId] = applyFieldOps(prev, data);
+                writeStore(store);
+                emitCollection(colName);
+            },
+            update: async (data) => {
+                const store = readStore();
+                if (!store.collections[colName] || !store.collections[colName][resolvedId]) {
+                    throw new Error(`Offline document ${colName}/${resolvedId} not found.`);
+                }
+                store.collections[colName][resolvedId] = applyFieldOps(store.collections[colName][resolvedId], data);
+                writeStore(store);
+                emitCollection(colName);
+            },
+            delete: async () => {
+                const store = readStore();
+                if (store.collections[colName]) {
+                    delete store.collections[colName][resolvedId];
+                    writeStore(store);
+                    emitCollection(colName);
+                }
+            }
+        };
+        return ref;
+    }
+
+    function makeQuery(colName, filters = [], orderByCfg = null, limitCount = null) {
+        return {
+            doc: (id) => makeDocRef(colName, id),
+            add: async (data) => {
+                const ref = makeDocRef(colName, null);
+                await ref.set(data);
+                return ref;
+            },
+            where: (field, op, val) => makeQuery(colName, [...filters, { field, op, val }], orderByCfg, limitCount),
+            orderBy: (field, dir = 'asc') => makeQuery(colName, filters, { field, dir }, limitCount),
+            limit: (n) => makeQuery(colName, filters, orderByCfg, n),
+            get: async () => {
+                const store = readStore();
+                return buildQuerySnapshot(colName, filters, orderByCfg, limitCount, store);
+            },
+            onSnapshot: (cb, errCb) => {
+                if (!colListeners[colName]) colListeners[colName] = [];
+                const entry = { cb, errCb, filters, orderByCfg, limitCount };
+                colListeners[colName].push(entry);
+                Promise.resolve().then(() => {
+                    const store = readStore();
+                    cb(buildQuerySnapshot(colName, filters, orderByCfg, limitCount, store));
+                }).catch(e => {
+                    if (typeof errCb === 'function') errCb(e);
+                });
+                return () => {
+                    colListeners[colName] = (colListeners[colName] || []).filter(item => item !== entry);
+                };
+            }
+        };
+    }
+
+    function commitOperations(ops) {
+        const store = readStore();
+        const touchedCols = new Set();
+        ops.forEach(({ op, ref, data, opts }) => {
+            const colName = ref.__col;
+            if (!store.collections[colName]) store.collections[colName] = {};
+            if (op === 'set') {
+                const prev = opts && opts.merge ? store.collections[colName][ref.id] : null;
+                store.collections[colName][ref.id] = applyFieldOps(prev, data);
+            } else if (op === 'update') {
+                if (!store.collections[colName][ref.id]) {
+                    throw new Error(`Offline document ${colName}/${ref.id} not found.`);
+                }
+                store.collections[colName][ref.id] = applyFieldOps(store.collections[colName][ref.id], data);
+            } else if (op === 'delete') {
+                delete store.collections[colName][ref.id];
+            }
+            touchedCols.add(colName);
+        });
+        writeStore(store);
+        touchedCols.forEach(emitCollection);
+    }
+
+    return {
+        isOfflineSandbox: true,
+        collection: (colName) => makeQuery(colName),
+        batch: () => {
+            const ops = [];
+            return {
+                set: (ref, data, opts) => ops.push({ op: 'set', ref, data, opts }),
+                update: (ref, data) => ops.push({ op: 'update', ref, data }),
+                delete: (ref) => ops.push({ op: 'delete', ref }),
+                commit: async () => commitOperations(ops)
+            };
+        },
+        runTransaction: async (fn) => {
+            const store = readStore();
+            const staged = [];
+            const tx = {
+                get: async (ref) => {
+                    const raw = (store.collections[ref.__col] || {})[ref.id];
+                    return raw
+                        ? { exists: true, id: ref.id, ref, data: () => hydrateValue(raw) }
+                        : { exists: false, id: ref.id, ref, data: () => undefined };
+                },
+                set: (ref, data, opts) => staged.push({ op: 'set', ref, data, opts }),
+                update: (ref, data) => staged.push({ op: 'update', ref, data }),
+                delete: (ref) => staged.push({ op: 'delete', ref })
+            };
+            const result = await fn(tx);
+            if (staged.length > 0) {
+                commitOperations(staged);
+            }
+            return result;
+        },
+        resetSeedData: () => {
+            const existing = (() => {
+                try {
+                    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(storageKey) : null;
+                    return raw ? JSON.parse(raw)?.collections?.users : null;
+                } catch (e) { return null; }
+            })();
+            const fresh = buildSeedStore(existing);
+            writeStore(fresh);
+            Object.keys(colListeners).forEach(emitCollection);
+        }
+    };
+}
+
+const isVerifyHarnessEnv = typeof firebase !== 'undefined' && firebase.firestore && firebase.firestore.__isVerifyHarnessMock === true;
+if (isUsingLiveFirestore() || isVerifyHarnessEnv) {
+    if (typeof firebase !== 'undefined') {
+        if (!firebase.apps || firebase.apps.length === 0) firebase.initializeApp(firebaseConfig);
+        db = firebase.firestore();
+    }
+}
+if (!db) {
+    db = createOfflineFirestoreSandbox(OFFLINE_DB_STORAGE_KEY);
+}
+
+window.WorkSyncOfflineDb = {
+    connected: isUsingLiveFirestore() && !isVerifyHarnessEnv,
+    storageKey: OFFLINE_DB_STORAGE_KEY,
+    createSandboxDb: createOfflineFirestoreSandbox,
+    reset: () => (typeof db.resetSeedData === 'function' ? db.resetSeedData() : null)
+};
+
 // ===========================
 // MAIN APP
 // ===========================
@@ -46,6 +453,36 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // ----- AUTH CHECK & SPA ROUTING -----
     let currentUser = localStorage.getItem('currentUser');
+
+    function escapeHtml(str) {
+        return String(str ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function isSafeImageSrc(src) {
+        if (!src || typeof src !== 'string') return false;
+        const trimmed = src.trim();
+        if (typeof placeholderImg === 'string' && trimmed === placeholderImg) return true;
+        if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
+        if (/^https:\/\/[a-z0-9.-]+\//i.test(trimmed)) return true;
+        if (/^[a-z0-9_.-]+\.(png|jpe?g|webp|svg)$/i.test(trimmed)) return true;
+        return false;
+    }
+
+    function clearSensitiveSessionKeys() {
+        localStorage.removeItem('currentUser');
+        localStorage.removeItem('worksync_worker');
+        localStorage.removeItem('worksync_pin');
+        localStorage.removeItem('worksync_sandbox_role_preview');
+        localStorage.removeItem('worksync_gemini_api_key');
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem('worksync_gemini_api_key');
+        }
+    }
     
     window.showLogin = function() {
         document.getElementById('register-section').style.display = 'none';
@@ -79,11 +516,123 @@ document.addEventListener('DOMContentLoaded', () => {
             if (doc.exists && doc.data().content) {
                 editor.value = doc.data().content;
             } else {
-                const res = await fetch('DESIGN.md');
+                const res = await fetch('../DESIGN.md');
                 if (res.ok) editor.value = await res.text();
             }
         } catch (e) { console.error("Error loading design", e); }
     }
+
+    function applyEffectiveRoleUI(userData) {
+        const rawRole = String((userData && userData.role) || 'user').trim().toLowerCase();
+        window.realIsSuperAdmin = rawRole === 'super_admin';
+        window.realIsAdmin = rawRole === 'admin';
+        window.realUserRole = window.realIsSuperAdmin ? 'super_admin' : (window.realIsAdmin ? 'admin' : 'user');
+
+        const previewRole = window.realIsSuperAdmin
+            ? String(localStorage.getItem('worksync_sandbox_role_preview') || 'actual').trim().toLowerCase()
+            : 'actual';
+        const effectiveRole = (window.realIsSuperAdmin && (previewRole === 'super_admin' || previewRole === 'admin' || previewRole === 'user'))
+            ? previewRole
+            : window.realUserRole;
+
+        window.isSuperAdmin = effectiveRole === 'super_admin';
+        window.isAdmin = effectiveRole === 'admin';
+
+        const navLabel = document.getElementById('nav-admin-label');
+        const sectionTitle = document.getElementById('admin-section-title');
+        const sectionSubtitle = document.getElementById('admin-section-subtitle');
+
+        const navWarehouse = document.getElementById('nav-warehouse');
+        const stockStrip = document.getElementById('stockStrip');
+        const navDesign = document.getElementById('nav-design');
+        const navTasks = document.getElementById('nav-tasks');
+        const navWages = document.getElementById('nav-wages');
+        const navMemberPayments = document.getElementById('nav-member-payments');
+        const sidebarCreateTaskBtn = document.getElementById('sidebarCreateTaskBtn');
+
+        if (window.isSuperAdmin || window.isAdmin) {
+            if (navLabel) navLabel.textContent = window.isSuperAdmin ? 'Admin Panel' : 'Users';
+            if (sectionTitle) sectionTitle.innerHTML = window.isSuperAdmin ? 'Admin Panel' : 'User Directory';
+            if (sectionSubtitle) sectionSubtitle.textContent = window.isSuperAdmin ? 'Manage system users, adjust access roles, and route notifications.' : 'View registered users and their access roles.';
+            if (typeof SECTION_LABELS !== 'undefined') SECTION_LABELS.admin = window.isSuperAdmin ? 'Admin Panel' : 'Users';
+
+            if (navWarehouse) navWarehouse.style.display = 'flex';
+            if (stockStrip) stockStrip.style.display = 'flex';
+            if (navDesign) navDesign.style.display = 'flex';
+            if (navTasks) navTasks.style.display = 'flex';
+            if (navWages) navWages.style.display = 'flex';
+            if (navMemberPayments) navMemberPayments.style.display = 'flex';
+            if (sidebarCreateTaskBtn) sidebarCreateTaskBtn.style.display = '';
+
+            // Specific restrictions for regular Admin vs Super Admin
+            const trackerLogHoursBtn = document.getElementById('trackerLogHoursBtn');
+            const addDateRowBtn = document.getElementById('addDateRowBtn');
+            const addMemberBtn = document.getElementById('addMemberBtn');
+            const designEditor = document.getElementById('designEditor');
+            const saveDesignBtn = document.getElementById('saveDesignBtn');
+
+            if (trackerLogHoursBtn) trackerLogHoursBtn.style.display = window.isSuperAdmin ? 'block' : 'none';
+            if (addDateRowBtn) addDateRowBtn.style.display = window.isSuperAdmin ? 'inline-block' : 'none';
+            if (addMemberBtn) addMemberBtn.style.display = window.isSuperAdmin ? 'inline-block' : 'none';
+            if (designEditor) designEditor.disabled = !window.isSuperAdmin;
+            if (saveDesignBtn) saveDesignBtn.style.display = window.isSuperAdmin ? 'block' : 'none';
+
+            loadDesignSettings();
+        } else {
+            if (navLabel) navLabel.textContent = 'Users';
+            if (sectionTitle) sectionTitle.innerHTML = 'User Directory';
+            if (sectionSubtitle) sectionSubtitle.textContent = 'View registered users and their access roles.';
+            if (typeof SECTION_LABELS !== 'undefined') SECTION_LABELS.admin = 'Users';
+
+            if (navWarehouse) navWarehouse.style.display = 'none';
+            if (stockStrip) stockStrip.style.display = 'flex';
+            if (navDesign) navDesign.style.display = 'none';
+            if (navTasks) navTasks.style.display = 'flex';
+            if (navWages) navWages.style.display = 'none';
+            if (navMemberPayments) navMemberPayments.style.display = 'none';
+            if (sidebarCreateTaskBtn) sidebarCreateTaskBtn.style.display = 'none';
+
+            // Safeguard: Redirect if the current nav tab is restricted
+            const activeNavItem = document.querySelector('.nav-item.active');
+            if (activeNavItem) {
+                const activeSection = activeNavItem.dataset.section;
+                if (activeSection === 'warehouse' || activeSection === 'design' || activeSection === 'wages' || activeSection === 'member-payments') {
+                    navItems.forEach(n => n.classList.remove('active'));
+                    pageSections.forEach(s => s.classList.remove('active'));
+
+                    const tasksNav = document.getElementById('nav-tasks');
+                    const tasksSection = document.getElementById('tasks-section');
+                    if (tasksNav) tasksNav.classList.add('active');
+                    if (tasksSection) tasksSection.classList.add('active');
+                    if (headerSectionLabel) headerSectionLabel.textContent = SECTION_LABELS.tasks || 'Overview';
+                }
+            }
+        }
+
+        if (typeof updateMemberPaymentsAccessUI === 'function') updateMemberPaymentsAccessUI();
+        if (typeof renderWagesTable === 'function') renderWagesTable();
+        if (typeof renderMemberPaymentsSection === 'function') renderMemberPaymentsSection();
+
+        const profileAvatar = document.getElementById('profileAvatar');
+        if (profileAvatar && currentUser) {
+            profileAvatar.textContent = currentUser.trim().substring(0, 2).toUpperCase();
+        }
+        const profileUserRole = document.getElementById('profileUserRole');
+        if (profileUserRole) {
+            profileUserRole.textContent = window.isSuperAdmin ? 'Super Admin' : (window.isAdmin ? 'Admin' : 'Operations Manager');
+        }
+
+        if (typeof window.syncQrGeofenceRoleAccess === 'function') {
+            window.syncQrGeofenceRoleAccess();
+        }
+    }
+
+    window.applySandboxRolePreview = (roleValue) => {
+        if (!window.realIsSuperAdmin) return;
+        const normalized = String(roleValue || 'actual').trim().toLowerCase();
+        localStorage.setItem('worksync_sandbox_role_preview', normalized);
+        applyEffectiveRoleUI({ role: window.realUserRole || 'super_admin' });
+    };
 
     async function checkUserRole() {
         try {
@@ -91,96 +640,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (userDoc.exists) {
                 const userData = userDoc.data();
                 window.receivesNotifications = userData.receivesNotifications !== false;
-                window.isSuperAdmin = userData.role === 'super_admin';
-                window.isAdmin = userData.role === 'admin';
-                
-                const navLabel = document.getElementById('nav-admin-label');
-                const sectionTitle = document.getElementById('admin-section-title');
-                const sectionSubtitle = document.getElementById('admin-section-subtitle');
-
-                const navWarehouse = document.getElementById('nav-warehouse');
-                const stockStrip = document.getElementById('stockStrip');
-                const navDesign = document.getElementById('nav-design');
-                const navTasks = document.getElementById('nav-tasks');
-                const navWages = document.getElementById('nav-wages');
-                const navMemberPayments = document.getElementById('nav-member-payments');
-                const sidebarCreateTaskBtn = document.getElementById('sidebarCreateTaskBtn');
-
-                if (window.isSuperAdmin || window.isAdmin) {
-                    if (navLabel) navLabel.textContent = window.isSuperAdmin ? 'Admin Panel' : 'Users';
-                    if (sectionTitle) sectionTitle.innerHTML = window.isSuperAdmin ? 'Admin Panel' : 'User Directory';
-                    if (sectionSubtitle) sectionSubtitle.textContent = window.isSuperAdmin ? 'Manage system users, adjust access roles, and route notifications.' : 'View registered users and their access roles.';
-                    if (typeof SECTION_LABELS !== 'undefined') SECTION_LABELS.admin = window.isSuperAdmin ? 'Admin Panel' : 'Users';
-                    
-                    if (navWarehouse) navWarehouse.style.display = 'flex';
-                    if (stockStrip) stockStrip.style.display = 'flex';
-                    if (navDesign) navDesign.style.display = 'flex';
-                    if (navTasks) navTasks.style.display = 'flex';
-                    if (navWages) navWages.style.display = 'flex';
-                    if (navMemberPayments) navMemberPayments.style.display = 'flex';
-                    
-                    // Specific restrictions for regular Admin vs Super Admin
-                    const trackerLogHoursBtn = document.getElementById('trackerLogHoursBtn');
-                    const addDateRowBtn = document.getElementById('addDateRowBtn');
-                    const addMemberBtn = document.getElementById('addMemberBtn');
-                    const designEditor = document.getElementById('designEditor');
-                    const saveDesignBtn = document.getElementById('saveDesignBtn');
-                    
-                    if (trackerLogHoursBtn) trackerLogHoursBtn.style.display = window.isSuperAdmin ? 'block' : 'none';
-                    if (addDateRowBtn) addDateRowBtn.style.display = window.isSuperAdmin ? 'inline-block' : 'none';
-                    if (addMemberBtn) addMemberBtn.style.display = window.isSuperAdmin ? 'inline-block' : 'none';
-                    if (designEditor) designEditor.disabled = !window.isSuperAdmin;
-                    if (saveDesignBtn) saveDesignBtn.style.display = window.isSuperAdmin ? 'block' : 'none';
-
-                    loadDesignSettings();
-                } else {
-                    if (navLabel) navLabel.textContent = 'Users';
-                    if (sectionTitle) sectionTitle.innerHTML = 'User Directory';
-                    if (sectionSubtitle) sectionSubtitle.textContent = 'View registered users and their access roles.';
-                    if (typeof SECTION_LABELS !== 'undefined') SECTION_LABELS.admin = 'Users';
-                    
-                    if (navWarehouse) navWarehouse.style.display = 'none';
-                    if (stockStrip) stockStrip.style.display = 'flex';
-                    if (navDesign) navDesign.style.display = 'none';
-                    if (navTasks) navTasks.style.display = 'flex';
-                    if (navWages) navWages.style.display = 'none';
-                    if (navMemberPayments) navMemberPayments.style.display = 'none';
-                    if (sidebarCreateTaskBtn) sidebarCreateTaskBtn.style.display = 'none';
-
-                    // Safeguard: Redirect if the current nav tab is restricted
-                    const activeNavItem = document.querySelector('.nav-item.active');
-                    if (activeNavItem) {
-                        const activeSection = activeNavItem.dataset.section;
-                        if (activeSection === 'warehouse' || activeSection === 'design' || activeSection === 'wages' || activeSection === 'member-payments') {
-                            navItems.forEach(n => n.classList.remove('active'));
-                            pageSections.forEach(s => s.classList.remove('active'));
-                            
-                            const tasksNav = document.getElementById('nav-tasks');
-                            const tasksSection = document.getElementById('tasks-section');
-                            if (tasksNav) tasksNav.classList.add('active');
-                            if (tasksSection) tasksSection.classList.add('active');
-                            if (headerSectionLabel) headerSectionLabel.textContent = SECTION_LABELS.tasks || 'Overview';
-                        }
-                    }
-                }
-
-                if (typeof updateMemberPaymentsAccessUI === 'function') updateMemberPaymentsAccessUI();
-                if (typeof renderWagesTable === 'function') renderWagesTable();
-                if (typeof renderMemberPaymentsSection === 'function') renderMemberPaymentsSection();
-
-                const profileAvatar = document.getElementById('profileAvatar');
-                if (profileAvatar && currentUser) {
-                    profileAvatar.textContent = currentUser.trim().substring(0, 2).toUpperCase();
-                }
-                const profileUserRole = document.getElementById('profileUserRole');
-                if (profileUserRole) {
-                    profileUserRole.textContent = window.isSuperAdmin ? 'Super Admin' : (window.isAdmin ? 'Admin' : 'Operations Manager');
-                }
-
+                applyEffectiveRoleUI(userData);
+                initAdminPanel();
+            } else {
+                applyEffectiveRoleUI({ role: 'user' });
                 initAdminPanel();
             }
         } catch (err) {
             console.error('Error fetching user role:', err);
+            applyEffectiveRoleUI({ role: 'user' });
             initAdminPanel();
         }
     }
@@ -250,22 +718,24 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 const tr = document.createElement('tr');
 
+                const normalizedDocRole = String(user.role || 'user').trim().toLowerCase();
+
                 if (window.isSuperAdmin) {
                     const roleSelectHtml = `
-                        <select class="priority-badge ${user.role === 'super_admin' ? 'priority-high' : (user.role === 'admin' ? 'priority-medium' : 'priority-low')}" 
-                                onchange="updateUserRole('${uId}', this.value)"
+                        <select class="priority-badge js-user-role-select ${normalizedDocRole === 'super_admin' ? 'priority-high' : (normalizedDocRole === 'admin' ? 'priority-medium' : 'priority-low')}" 
+                                data-user-id="${escapeHtml(uId)}"
                                 ${isSelf ? 'disabled' : ''}
                                 style="cursor:${isSelf ? 'not-allowed' : 'pointer'};border:1px solid rgba(255,255,255,0.1);outline:none;border-radius:4px;padding:0.25rem 0.5rem;font-family:inherit;">
-                            <option value="user" ${user.role !== 'super_admin' && user.role !== 'admin' ? 'selected' : ''}>User</option>
-                            <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Admin</option>
-                            <option value="super_admin" ${user.role === 'super_admin' ? 'selected' : ''}>Super Admin</option>
+                            <option value="user" ${normalizedDocRole !== 'super_admin' && normalizedDocRole !== 'admin' ? 'selected' : ''}>User</option>
+                            <option value="admin" ${normalizedDocRole === 'admin' ? 'selected' : ''}>Admin</option>
+                            <option value="super_admin" ${normalizedDocRole === 'super_admin' ? 'selected' : ''}>Super Admin</option>
                         </select>
                     `;
 
                     const notifEnabled = user.receivesNotifications !== false;
                     const notifSelectHtml = `
-                        <select class="priority-badge ${notifEnabled ? 'priority-medium' : 'priority-low'}" 
-                                onchange="updateUserNotif('${uId}', this.value === 'true')"
+                        <select class="priority-badge js-user-notif-select ${notifEnabled ? 'priority-medium' : 'priority-low'}" 
+                                data-user-id="${escapeHtml(uId)}"
                                 style="cursor:pointer;border:1px solid rgba(255,255,255,0.1);outline:none;border-radius:4px;padding:0.25rem 0.5rem;font-family:inherit;">
                             <option value="true" ${notifEnabled ? 'selected' : ''}>Receive Alerts</option>
                             <option value="false" ${!notifEnabled ? 'selected' : ''}>Muted</option>
@@ -273,21 +743,21 @@ document.addEventListener('DOMContentLoaded', () => {
                     `;
 
                     tr.innerHTML = `
-                        <td data-label="Username" style="font-weight:600;color:var(--text-primary);">${user.username} ${isSelf ? ' <span style="font-size:0.75rem;opacity:0.65;font-weight:normal;">(You)</span>' : ''}</td>
+                        <td data-label="Username" style="font-weight:600;color:var(--text-primary);">${escapeHtml(user.username || uId)} ${isSelf ? ' <span style="font-size:0.75rem;opacity:0.65;font-weight:normal;">(You)</span>' : ''}</td>
                         <td data-label="Role">${roleSelectHtml}</td>
                         <td data-label="Alerts">${notifSelectHtml}</td>
-                        <td data-label="Registered">${dateStr}</td>
+                        <td data-label="Registered">${escapeHtml(dateStr)}</td>
                     `;
                 } else {
                     let roleBadgeStr = `<span class="priority-badge priority-low">User</span>`;
-                    if (user.role === 'super_admin') roleBadgeStr = `<span class="priority-badge priority-high">Super Admin</span>`;
-                    else if (user.role === 'admin') roleBadgeStr = `<span class="priority-badge priority-medium">Admin</span>`;
+                    if (normalizedDocRole === 'super_admin') roleBadgeStr = `<span class="priority-badge priority-high">Super Admin</span>`;
+                    else if (normalizedDocRole === 'admin') roleBadgeStr = `<span class="priority-badge priority-medium">Admin</span>`;
                     const roleBadge = roleBadgeStr;
 
                     tr.innerHTML = `
-                        <td data-label="Username" style="font-weight:600;color:var(--text-primary);">${user.username} ${isSelf ? ' <span style="font-size:0.75rem;opacity:0.65;font-weight:normal;">(You)</span>' : ''}</td>
+                        <td data-label="Username" style="font-weight:600;color:var(--text-primary);">${escapeHtml(user.username || uId)} ${isSelf ? ' <span style="font-size:0.75rem;opacity:0.65;font-weight:normal;">(You)</span>' : ''}</td>
                         <td data-label="Role">${roleBadge}</td>
-                        <td data-label="Registered">${dateStr}</td>
+                        <td data-label="Registered">${escapeHtml(dateStr)}</td>
                     `;
                 }
 
@@ -297,13 +767,32 @@ document.addEventListener('DOMContentLoaded', () => {
             console.error('Users snapshot error:', err);
             usersBody.innerHTML = `<tr><td colspan="${window.isSuperAdmin ? 4 : 3}" style="text-align:center;color:var(--danger-color);">Error loading users. Access Denied.</td></tr>`;
         });
+        if (!usersBody.dataset.boundDelegation) {
+            usersBody.dataset.boundDelegation = 'true';
+            usersBody.addEventListener('change', (e) => {
+                const roleSel = e.target.closest('.js-user-role-select');
+                if (roleSel && roleSel.dataset.userId) {
+                    window.updateUserRole(roleSel.dataset.userId, roleSel.value);
+                    return;
+                }
+                const notifSel = e.target.closest('.js-user-notif-select');
+                if (notifSel && notifSel.dataset.userId) {
+                    window.updateUserNotif(notifSel.dataset.userId, notifSel.value === 'true');
+                }
+            });
+        }
     }
 
     window.updateUserRole = async (userId, newRole) => {
         try {
+            if (!currentUser) {
+                showToast('Unauthorized', 'Please sign in first.', 'danger');
+                return;
+            }
             // Security verification: Check Firestore directly for active user role
             const activeUserDoc = await db.collection('users').doc(currentUser.toLowerCase()).get();
-            if (!activeUserDoc.exists || activeUserDoc.data().role !== 'super_admin') {
+            const activeRole = activeUserDoc.exists ? String(activeUserDoc.data().role || '').trim().toLowerCase() : '';
+            if (activeRole !== 'super_admin') {
                 showToast('Unauthorized', 'Only Super Admins can modify roles.', 'danger');
                 return;
             }
@@ -312,9 +801,16 @@ document.addEventListener('DOMContentLoaded', () => {
                 showToast('Action Denied', 'You cannot modify your own role.', 'danger');
                 return;
             }
-            
-            await db.collection('users').doc(userId).update({ role: newRole });
-            showToast('Role Updated', `User role updated to ${newRole}. Reloading...`, 'success');
+
+            const allowedRoles = ['user', 'admin', 'super_admin'];
+            const safeRole = String(newRole || '').trim().toLowerCase();
+            if (!allowedRoles.includes(safeRole)) {
+                showToast('Invalid Role', 'Unsupported role selection.', 'danger');
+                return;
+            }
+
+            await db.collection('users').doc(userId).update({ role: safeRole });
+            showToast('Role Updated', `User role updated to ${safeRole}. Reloading...`, 'success');
             setTimeout(() => {
                 window.location.reload();
             }, 1000);
@@ -326,9 +822,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
     window.updateUserNotif = async (userId, receivesNotif) => {
         try {
+            if (!currentUser) {
+                showToast('Unauthorized', 'Please sign in first.', 'danger');
+                return;
+            }
             // Security verification: Check Firestore directly for active user role
             const activeUserDoc = await db.collection('users').doc(currentUser.toLowerCase()).get();
-            if (!activeUserDoc.exists || activeUserDoc.data().role !== 'super_admin') {
+            const activeRole = activeUserDoc.exists ? String(activeUserDoc.data().role || '').trim().toLowerCase() : '';
+            if (activeRole !== 'super_admin') {
                 showToast('Unauthorized', 'Only Super Admins can update notification routing.', 'danger');
                 return;
             }
@@ -376,15 +877,16 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         notifStore.forEach(n => {
+            const safeType = ['info', 'warn', 'danger', 'success'].includes(n.type) ? n.type : 'info';
             const timeStr = n.time.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const item = document.createElement('div');
-            item.className = `notif-item notif-type-${n.type}`;
+            item.className = `notif-item notif-type-${safeType}`;
             item.innerHTML = `
                 <div class="notif-item-header">
-                    <span class="notif-item-title">${n.title}</span>
-                    <span class="notif-item-time">${timeStr}</span>
+                    <span class="notif-item-title">${escapeHtml(n.title)}</span>
+                    <span class="notif-item-time">${escapeHtml(timeStr)}</span>
                 </div>
-                <div class="notif-item-body">${n.message}</div>
+                <div class="notif-item-body">${escapeHtml(n.message)}</div>
             `;
             list.appendChild(item);
         });
@@ -418,11 +920,14 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
+    document.getElementById('notifBellBtn')?.addEventListener('click', () => window.toggleNotifPanel());
+    document.querySelector('.notif-clear-btn')?.addEventListener('click', () => window.clearAllNotifications());
+
     // ----- LOGOUT -----
     const logoutBtn = document.getElementById('logoutBtn');
     if (logoutBtn) {
         logoutBtn.addEventListener('click', () => {
-            localStorage.removeItem('currentUser');
+            clearSensitiveSessionKeys();
             checkAuth();
         });
     }
@@ -515,12 +1020,13 @@ document.addEventListener('DOMContentLoaded', () => {
         const container = document.getElementById('toastContainer');
         if (!container) return;
 
+        const safeType = ['info', 'warn', 'warning', 'danger', 'success'].includes(type) ? type : 'info';
         const toast = document.createElement('div');
-        toast.className = `toast toast-${type}`;
+        toast.className = `toast toast-${safeType}`;
         toast.innerHTML = `
             <div class="toast-body">
-                <div class="toast-title">${title}</div>
-                <div class="toast-msg">${msg}</div>
+                <div class="toast-title">${escapeHtml(title)}</div>
+                <div class="toast-msg">${escapeHtml(msg)}</div>
             </div>
         `;
         container.appendChild(toast);
@@ -608,20 +1114,30 @@ document.addEventListener('DOMContentLoaded', () => {
             div.className = `indicator-item ${isLow ? 'low-stock' : ''}`;
             div.innerHTML = `
                 <span class="indicator-dot ${isLow ? 'low' : 'good'}"></span>
-                <span class="indicator-name">${cat.name}:</span>
-                <span class="indicator-val">${stock} units</span>
+                <span class="indicator-name">${escapeHtml(cat.name)}:</span>
+                <span class="indicator-val">${escapeHtml(stock)} units</span>
             `;
             indicators.appendChild(div);
         });
     }
 
+    const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    const MAX_IMAGE_UPLOAD_BYTES = 5 * 1024 * 1024;
+
     async function resizeImage(file, maxSide) {
+        if (!file || !ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
+            throw new Error('Only JPEG, PNG, or WebP images are allowed.');
+        }
+        if (file.size > MAX_IMAGE_UPLOAD_BYTES) {
+            throw new Error('Image size must be 5 MB or less.');
+        }
         return new Promise((resolve, reject) => {
             const reader = new FileReader();
             reader.readAsDataURL(file);
             reader.onload = event => {
                 const img = new Image();
                 img.src = event.target.result;
+                img.onerror = () => reject(new Error('Invalid or corrupted image file.'));
                 img.onload = () => {
                     const canvas = document.createElement('canvas');
                     let width = img.width;
@@ -644,7 +1160,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     resolve(canvas.toDataURL('image/jpeg', 0.7));
                 };
             };
-            reader.onerror = error => reject(error);
+            reader.onerror = () => reject(new Error('Failed to read uploaded image file.'));
         });
     }
 
@@ -679,7 +1195,16 @@ document.addEventListener('DOMContentLoaded', () => {
 
             let imageBase64 = null;
             if (imageUpload.files && imageUpload.files[0]) {
-                imageBase64 = await resizeImage(imageUpload.files[0], 400);
+                try {
+                    imageBase64 = await resizeImage(imageUpload.files[0], 400);
+                } catch (imgErr) {
+                    showToast('Invalid Image', imgErr.message || 'Image rejected.', 'danger');
+                    submitBtn.textContent = 'Add New Task';
+                    submitBtn.disabled = false;
+                    if (saveAndAddAnotherBtn) saveAndAddAnotherBtn.disabled = false;
+                    keepModalOpen = false;
+                    return;
+                }
             }
 
             const order = inventory.length > 0 ? inventory[inventory.length - 1].order + 100 : 100;
@@ -700,8 +1225,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (catId) {
                     const qty = parseFloat(document.getElementById('quantity').value) || 0;
                     await db.collection('warehouse').doc(catId).update({
-                        outForDelivery: firebase.firestore.FieldValue.increment(qty),
-                        lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                        outForDelivery: fsIncrement(qty),
+                        lastUpdated: fsServerTimestamp(),
                         lastUpdatedBy: currentUser
                     });
                 }
@@ -746,9 +1271,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (catId) {
                 const qty = parseFloat(item.quantity) || 0;
                 await db.collection('warehouse').doc(catId).update({
-                    stockRemaining: firebase.firestore.FieldValue.increment(-qty),
-                    outForDelivery: firebase.firestore.FieldValue.increment(-qty),
-                    lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                    stockRemaining: fsIncrement(-qty),
+                    outForDelivery: fsIncrement(-qty),
+                    lastUpdated: fsServerTimestamp(),
                     lastUpdatedBy: currentUser
                 });
                 notifCheckedOnce.delete(catId);
@@ -778,8 +1303,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (catId) {
                         const qty = parseFloat(item.quantity) || 0;
                         await db.collection('warehouse').doc(catId).update({
-                            outForDelivery: firebase.firestore.FieldValue.increment(-qty),
-                            lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                            outForDelivery: fsIncrement(-qty),
+                            lastUpdated: fsServerTimestamp(),
                             lastUpdatedBy: currentUser
                         });
                     }
@@ -842,33 +1367,38 @@ document.addEventListener('DOMContentLoaded', () => {
 
         inventory.forEach((item, index) => {
             const tr = document.createElement('tr');
-            const imageHtml = item.image
-                ? `<img src="${item.image}" alt="${item.productName}" style="width:100%;height:100%;object-fit:cover;">`
+            const safeImage = isSafeImageSrc(item.image) ? escapeHtml(item.image) : '';
+            const safeId = escapeHtml(item.id);
+            const priorityClass = ['low', 'medium', 'high'].includes((item.priority || 'medium').toLowerCase())
+                ? (item.priority || 'medium').toLowerCase()
+                : 'medium';
+            const imageHtml = safeImage
+                ? `<img src="${safeImage}" alt="${escapeHtml(item.productName)}" style="width:100%;height:100%;object-fit:cover;">`
                 : `<span class="no-image">No Img</span>`;
 
             tr.innerHTML = `
                 <td data-label="Category">
-                    <span style="background:rgba(45,212,191,0.1);color:var(--accent-color);padding:0.25rem 0.5rem;border-radius:4px;font-weight:700;font-size:0.8rem;">${item.category}</span>
+                    <span style="background:rgba(45,212,191,0.1);color:var(--accent-color);padding:0.25rem 0.5rem;border-radius:4px;font-weight:700;font-size:0.8rem;">${escapeHtml(item.category)}</span>
                 </td>
                 <td data-label="Image">
                     <div class="product-image-container">${imageHtml}</div>
                 </td>
                 <td data-label="Product">
-                    <div style="font-weight:600;color:var(--text-primary);">${item.productName}</div>
-                    <div style="color:var(--accent-color);font-size:0.82rem;">${item.quantity} units</div>
+                    <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.productName)}</div>
+                    <div style="color:var(--accent-color);font-size:0.82rem;">${escapeHtml(item.quantity)} units</div>
                 </td>
                 <td data-label="Client Info">
-                    <div style="font-weight:600;color:var(--text-primary);">${item.clientName || 'N/A'}</div>
-                    <div style="color:var(--text-secondary);font-size:0.82rem;">By: ${item.broughtBy || 'N/A'}</div>
+                    <div style="font-weight:600;color:var(--text-primary);">${escapeHtml(item.clientName || 'N/A')}</div>
+                    <div style="color:var(--text-secondary);font-size:0.82rem;">By: ${escapeHtml(item.broughtBy || 'N/A')}</div>
                 </td>
                 <td data-label="Delivery">
-                    <div style="color:var(--text-primary);font-size:0.85rem;">From: ${item.purchaser}</div>
-                    <div style="color:var(--text-secondary);font-size:0.82rem;">Delivery: ${item.assignedDelivery || 'N/A'}</div>
+                    <div style="color:var(--text-primary);font-size:0.85rem;">From: ${escapeHtml(item.purchaser)}</div>
+                    <div style="color:var(--text-secondary);font-size:0.82rem;">Delivery: ${escapeHtml(item.assignedDelivery || 'N/A')}</div>
                 </td>
                 <td data-label="Priority">
                     <select
-                        class="priority-badge priority-${(item.priority || 'medium').toLowerCase()}"
-                        onchange="updatePriority('${item.id}', this.value)"
+                        class="priority-badge priority-${priorityClass} js-priority-select"
+                        data-id="${safeId}"
                         style="cursor:pointer;border:1px solid rgba(255,255,255,0.1);outline:none;"
                     >
                         <option value="Low"    ${item.priority === 'Low'    ? 'selected' : ''}>Low</option>
@@ -883,19 +1413,38 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 </td>
                 <td data-label="Added By" style="color:var(--text-secondary);font-size:0.82rem;">
-                    <i style="opacity:0.65">by</i> ${item.addedBy || 'System'}
+                    <i style="opacity:0.65">by</i> ${escapeHtml(item.addedBy || 'System')}
                 </td>
                 <td data-label="Actions" style="white-space:nowrap;">
-                    <button class="btn-icon" onclick="moveUp('${item.id}')"   ${index === 0 ? 'disabled' : ''}>▲</button>
-                    <button class="btn-icon" onclick="moveDown('${item.id}')" ${index === inventory.length - 1 ? 'disabled' : ''}>▼</button>
+                    <button type="button" class="btn-icon js-move-up" data-id="${safeId}" ${index === 0 ? 'disabled' : ''}>▲</button>
+                    <button type="button" class="btn-icon js-move-down" data-id="${safeId}" ${index === inventory.length - 1 ? 'disabled' : ''}>▼</button>
                     ${item.status !== 'Completed'
-                        ? `<button class="btn-success" onclick="markDelivered('${item.id}')">✓ Done</button>`
+                        ? `<button type="button" class="btn-success js-mark-delivered" data-id="${safeId}">✓ Done</button>`
                         : ''}
-                    <button class="btn-danger" onclick="deleteItem('${item.id}')">Delete</button>
+                    <button type="button" class="btn-danger js-delete-item" data-id="${safeId}">Delete</button>
                 </td>
             `;
             inventoryBody.appendChild(tr);
         });
+
+        if (!inventoryBody.dataset.boundDelegation) {
+            inventoryBody.dataset.boundDelegation = 'true';
+            inventoryBody.addEventListener('change', (e) => {
+                const prioSel = e.target.closest('.js-priority-select');
+                if (prioSel && prioSel.dataset.id) {
+                    window.updatePriority(prioSel.dataset.id, prioSel.value);
+                }
+            });
+            inventoryBody.addEventListener('click', (e) => {
+                const btn = e.target.closest('button[data-id]');
+                if (!btn) return;
+                const id = btn.dataset.id;
+                if (btn.classList.contains('js-move-up')) window.moveUp(id);
+                else if (btn.classList.contains('js-move-down')) window.moveDown(id);
+                else if (btn.classList.contains('js-mark-delivered')) window.markDelivered(id);
+                else if (btn.classList.contains('js-delete-item')) window.deleteItem(id);
+            });
+        }
     }
 
     // ----- WAREHOUSE GRID RENDERER -----
@@ -967,13 +1516,14 @@ document.addEventListener('DOMContentLoaded', () => {
             }
 
             const meta = categoryMetadata[cat.id] || { img: '', sku: 'UNKNOWN', subtitle: '', tags: [] };
-            const tagsHtml = meta.tags.map(t => `<span class="wh-tag">${t}</span>`).join('');
+            const safeMetaImg = isSafeImageSrc(meta.img) ? escapeHtml(meta.img) : escapeHtml(placeholderImg);
+            const tagsHtml = meta.tags.map(t => `<span class="wh-tag">${escapeHtml(t)}</span>`).join('');
 
             const card = document.createElement('div');
             card.className = `wh-product-card group`;
             card.innerHTML = `
                 <div class="wh-product-img-box">
-                    <img src="${meta.img}" alt="${cat.name}" class="wh-product-img">
+                    <img src="${safeMetaImg}" alt="${escapeHtml(cat.name)}" class="wh-product-img">
                 </div>
                 
                 <div class="wh-product-details">
@@ -981,9 +1531,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div class="wh-sku-wrap">
                             <span class="wh-sku-dot ${isLow ? 'low' : 'good'}"></span>
                         </div>
-                        <h3 class="wh-product-title">${cat.name}</h3>
-                        <p class="wh-product-subtitle">${meta.subtitle} &bull; Batch: <span style="color:var(--text-primary);cursor:pointer;" onclick="startEditFieldNew('${cat.id}', 'lastBatchDate', 'date')" id="val-${cat.id}-lastBatchDate">${batchDateDisplay}</span></p>
-                        <div id="wrap-${cat.id}-lastBatchDate" style="display:none;"></div> <!-- Placeholder for date edit -->
+                        <h3 class="wh-product-title">${escapeHtml(cat.name)}</h3>
+                        <p class="wh-product-subtitle">${escapeHtml(meta.subtitle)} &bull; Batch: <span class="js-wh-edit-trigger" data-cat-id="${escapeHtml(cat.id)}" data-field="lastBatchDate" data-type="date" style="color:var(--text-primary);cursor:pointer;" id="val-${escapeHtml(cat.id)}-lastBatchDate">${escapeHtml(batchDateDisplay)}</span></p>
+                        <div id="wrap-${escapeHtml(cat.id)}-lastBatchDate" style="display:none;"></div> <!-- Placeholder for date edit -->
                     </div>
                     <div class="wh-product-tags">${tagsHtml}</div>
                 </div>
@@ -999,13 +1549,33 @@ document.addEventListener('DOMContentLoaded', () => {
             `;
             grid.appendChild(card);
         });
+
+        if (!grid.dataset.boundDelegation) {
+            grid.dataset.boundDelegation = 'true';
+            grid.addEventListener('click', (e) => {
+                const saveBtn = e.target.closest('.js-wh-save-btn');
+                if (saveBtn) {
+                    e.stopPropagation();
+                    window.saveEditFieldNew(saveBtn.dataset.catId, saveBtn.dataset.field, saveBtn.dataset.type);
+                    return;
+                }
+                if (e.target.closest('.field-input')) {
+                    e.stopPropagation();
+                    return;
+                }
+                const editTrigger = e.target.closest('.js-wh-edit-trigger');
+                if (editTrigger) {
+                    window.startEditFieldNew(editTrigger.dataset.catId, editTrigger.dataset.field, editTrigger.dataset.type);
+                }
+            });
+        }
     }
 
     function buildMetricBox(catId, field, label, val) {
         return `
-            <div class="wh-metric-box" id="wrap-${catId}-${field}" onclick="startEditFieldNew('${catId}', '${field}', 'number')">
-                <p class="wh-metric-label">${label}</p>
-                <p class="wh-metric-value" id="val-${catId}-${field}">${val}</p>
+            <div class="wh-metric-box js-wh-edit-trigger" data-cat-id="${escapeHtml(catId)}" data-field="${escapeHtml(field)}" data-type="number" id="wrap-${escapeHtml(catId)}-${escapeHtml(field)}">
+                <p class="wh-metric-label">${escapeHtml(label)}</p>
+                <p class="wh-metric-value" id="val-${escapeHtml(catId)}-${escapeHtml(field)}">${escapeHtml(val)}</p>
             </div>
         `;
     }
@@ -1025,14 +1595,14 @@ document.addEventListener('DOMContentLoaded', () => {
             // For date, we hide the text and show input inside the placeholder
             wrap.style.display = 'flex';
             wrap.style.marginTop = '4px';
-            inputHtml = `<input type="date" id="input-${catId}-${field}" class="field-input" style="color-scheme:dark; width: 110px;">`;
+            inputHtml = `<input type="date" id="input-${escapeHtml(catId)}-${escapeHtml(field)}" class="field-input" style="color-scheme:dark; width: 110px;">`;
         } else {
-            inputHtml = `<input type="number" id="input-${catId}-${field}" value="${currentText}" class="field-input" step="any" onclick="event.stopPropagation()">`;
+            inputHtml = `<input type="number" id="input-${escapeHtml(catId)}-${escapeHtml(field)}" value="${escapeHtml(currentText)}" class="field-input" step="any">`;
         }
 
         wrap.innerHTML = `
             ${inputHtml}
-            <button class="btn-save-field" onclick="event.stopPropagation(); saveEditFieldNew('${catId}', '${field}', '${type}')">SAVE</button>
+            <button type="button" class="btn-save-field js-wh-save-btn" data-cat-id="${escapeHtml(catId)}" data-field="${escapeHtml(field)}" data-type="${escapeHtml(type)}">SAVE</button>
         `;
     };
 
@@ -1045,17 +1615,17 @@ document.addEventListener('DOMContentLoaded', () => {
         if (type === 'number') {
             newVal = parseFloat(newVal) || 0;
         } else if (type === 'date') {
-            newVal = newVal ? firebase.firestore.FieldValue.serverTimestamp() : null;
+            newVal = newVal ? fsServerTimestamp() : null;
             if (newVal) {
                 const pickedDate = new Date(input.value);
-                newVal = firebase.firestore.Timestamp.fromDate(pickedDate);
+                newVal = fsTimestampFromDate(pickedDate);
             }
         }
 
         try {
             await db.collection('warehouse').doc(catId).set({
                 [field]: newVal,
-                lastUpdated: firebase.firestore.FieldValue.serverTimestamp(),
+                lastUpdated: fsServerTimestamp(),
                 lastUpdatedBy: currentUser
             }, { merge: true });
             showToast('Warehouse Updated', 'Field saved successfully.', 'success');
@@ -1148,15 +1718,18 @@ document.addEventListener('DOMContentLoaded', () => {
     let selectedWagesDashboardPeriodFilter = 'all';
 
     const DAYS_SHORT = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
-    const VALID_TRANSACTION_KINDS = ['wagePayment', 'loan', 'loanPayment', 'expense', 'expensePayment'];
+    const VALID_TRANSACTION_KINDS = ['wagePayment', 'loan', 'loanPayment', 'expense', 'expensePayment', 'adjustment'];
 
-    function escapeHtml(str) {
-        return String(str ?? '')
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
+    function buildFourWaySnapshots(wagesAdjPaise, expensesDuePaise, loansDuePaise, wageStats) {
+        const wagesDuePaise = (wageStats.earnedPaise || 0) - (wageStats.historicalPaidPaise || 0) + (Number(wagesAdjPaise) || 0);
+        const expensesDue = Number(expensesDuePaise) || 0;
+        const loansDue = Number(loansDuePaise) || 0;
+        return {
+            wagesDuePaise,
+            expensesDuePaise: expensesDue,
+            loansDuePaise: loansDue,
+            totalOutstandingPaise: wagesDuePaise + expensesDue + loansDue
+        };
     }
 
     function rupeesToPaise(val) {
@@ -1169,6 +1742,26 @@ document.addEventListener('DOMContentLoaded', () => {
         const val = Number(paise) || 0;
         const absStr = (Math.abs(val) / 100).toFixed(2);
         return val < 0 ? `-₹${absStr}` : `₹${absStr}`;
+    }
+
+    function formatSettlementDisplayRupees(paise) {
+        const val = Math.round(Number(paise) || 0);
+        const absPaise = Math.abs(val);
+        const whole = Math.floor(absPaise / 100);
+        const rem = absPaise % 100;
+        const formattedWhole = whole.toLocaleString('en-IN');
+        const numStr = rem === 0 ? formattedWhole : `${formattedWhole}.${String(rem).padStart(2, '0')}`;
+        return val < 0 ? `-₹${numStr}` : `₹${numStr}`;
+    }
+
+    function formatEmployeeChipLabel(member, membersList = trackerMembers) {
+        const name = (member && member.name ? member.name : 'Member').trim();
+        const normName = name.toLowerCase();
+        const dupCount = membersList.filter(m => (m.name || '').trim().toLowerCase() === normName).length;
+        if (dupCount > 1) {
+            return `${name} (${String(member.id || '').slice(0, 6)})`;
+        }
+        return name;
     }
 
     // Disambiguate display label when multiple tracker_members share a display name
@@ -1475,10 +2068,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             });
         } else if (category === 'expense') {
-            activeTxs.filter(tx => tx.kind === 'expense').forEach(tx => {
-                const payablePaise = tx.payablePaise !== undefined
-                    ? Number(tx.payablePaise) || 0
-                    : (tx.payer === 'business_cash' || tx.payer === 'existing_loan' ? 0 : (Number(tx.amountPaise) || 0));
+            activeTxs.filter(tx => tx.kind === 'expense' || (tx.kind === 'adjustment' && Number(tx.expenseDeltaPaise) > 0)).forEach(tx => {
+                const payablePaise = tx.kind === 'adjustment'
+                    ? Number(tx.expenseDeltaPaise) || 0
+                    : (tx.payablePaise !== undefined
+                        ? Number(tx.payablePaise) || 0
+                        : (tx.payer === 'business_cash' || tx.payer === 'existing_loan' ? 0 : (Number(tx.amountPaise) || 0)));
                 if (payablePaise <= 0) return;
                 const itemId = `exp_${tx.id}`;
                 const allocatedPaise = allocatedByItem[itemId] || 0;
@@ -1490,7 +2085,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         sourceKey: tx.id,
                         workDate: tx.date || '',
                         dateLabel: tx.date || '',
-                        description: `${tx.category || 'expense'}${tx.note ? ` — ${tx.note}` : ''}`,
+                        description: tx.kind === 'adjustment'
+                            ? (tx.note || 'Approved reimbursement adjustment')
+                            : `${tx.category || 'expense'}${tx.note ? ` — ${tx.note}` : ''}`,
                         earnedPaise: payablePaise,
                         allocatedPaise,
                         remainingPaise
@@ -1498,8 +2095,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
             });
         } else if (category === 'loan') {
-            activeTxs.filter(tx => tx.kind === 'loan').forEach(tx => {
-                const loanPaise = Number(tx.amountPaise) || 0;
+            activeTxs.filter(tx => tx.kind === 'loan' || (tx.kind === 'adjustment' && Number(tx.loanDeltaPaise) > 0)).forEach(tx => {
+                const loanPaise = tx.kind === 'adjustment' ? (Number(tx.loanDeltaPaise) || 0) : (Number(tx.amountPaise) || 0);
                 if (loanPaise <= 0) return;
                 const itemId = `loan_${tx.id}`;
                 const allocatedPaise = allocatedByItem[itemId] || 0;
@@ -1605,7 +2202,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const existingTxSnap = await tx.get(txRef);
             if (existingTxSnap && existingTxSnap.exists) {
                 const prev = existingTxSnap.data() || {};
-                if (prev.memberId === memberId && prev.kind === kind && Number(prev.amountPaise) === amountPaise) {
+                if (prev.memberId === memberId && prev.kind === kind && Number(prev.amountPaise) === amountPaise && String(prev.date || '') === String(date || '')) {
                     return { status: 'duplicate', id: txId, receipt: prev };
                 }
                 throw new Error('Conflicting reuse of transaction request ID. Please refresh and retry.');
@@ -1616,6 +2213,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const curWagesAdj = Number(cur.wagesPaise) || 0;
             const curLoans = Number(cur.loansPaise) || 0;
             const curExpenses = Number(cur.expensesPaise) || 0;
+            const beforeSnapshots = buildFourWaySnapshots(curWagesAdj, curExpenses, curLoans, wageStats);
 
             let nextWagesAdj = curWagesAdj;
             let nextLoans = curLoans;
@@ -1630,7 +2228,7 @@ document.addEventListener('DOMContentLoaded', () => {
             let totalCostPaise = amountPaise;
 
             if (kind === 'wagePayment') {
-                const curWagesDue = wageStats.earnedPaise - wageStats.historicalPaidPaise + curWagesAdj;
+                const curWagesDue = beforeSnapshots.wagesDuePaise;
                 if (amountPaise > curWagesDue) {
                     throw new Error(`Wage payment (${formatRupeesFromPaise(amountPaise)}) exceeds wages due (${formatRupeesFromPaise(Math.max(0, curWagesDue))}). Refresh if tasks changed.`);
                 }
@@ -1671,14 +2269,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 nextLoans = curLoans - amountPaise;
             } else if (kind === 'expense') {
                 if (safePayer === 'business_cash' || safePayer === 'existing_loan') {
-                    // Cost-only record: business cash or already-recorded loan creates zero second debt
                     payablePaise = 0;
                     totalCostPaise = amountPaise;
                     expenseDeltaPaise = 0;
                     beforePaise = curExpenses;
                     afterPaise = curExpenses;
                 } else if (safePayer === 'mixed') {
-                    // Mixed funding: only member-funded portion increases reimbursement due
                     payablePaise = amountPaise;
                     totalCostPaise = amountPaise + safeBusinessPaise;
                     expenseDeltaPaise = amountPaise;
@@ -1712,10 +2308,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 nextExpenses = curExpenses - amountPaise;
             }
 
+            const afterSnapshots = buildFourWaySnapshots(nextWagesAdj, nextExpenses, nextLoans, wageStats);
+            const settlementCatMap = {
+                wagePayment: 'Wages',
+                expensePayment: 'Approved reimbursement',
+                loanPayment: 'Loan repayment',
+                expense: 'Expense',
+                loan: 'Loan'
+            };
+            const targetDueAfter = kind === 'wagePayment'
+                ? afterSnapshots.wagesDuePaise
+                : (kind === 'expensePayment' ? afterSnapshots.expensesDuePaise : afterSnapshots.loansDuePaise);
+            const wageStatus = afterSnapshots.wagesDuePaise <= 0
+                ? 'Cleared'
+                : (kind === 'wagePayment' || targetDueAfter > 0 ? 'Partly paid' : 'Unpaid');
+
             const nowTs = Date.now();
+            const cleanRef = String(note || '').trim();
             const receipt = {
                 memberId,
+                requestId: txId,
                 kind,
+                settlementCategory: settlementCatMap[kind] || kind,
                 amountPaise,
                 payablePaise,
                 totalCostPaise,
@@ -1724,10 +2338,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 loanDeltaPaise,
                 beforePaise,
                 afterPaise,
+                beforeSnapshots,
+                afterSnapshots,
+                wageStatus,
                 allocations,
                 date,
+                paymentDate: date,
                 method,
-                note: String(note || '').trim(),
+                note: cleanRef,
+                reference: cleanRef,
                 operatorUid: operatorUid || (typeof currentUser === 'string' ? currentUser : '') || 'operator',
                 createdAt: nowTs
             };
@@ -1756,7 +2375,129 @@ document.addEventListener('DOMContentLoaded', () => {
             return {
                 status: 'created',
                 id: txId,
-                receipt,
+                receipt: { id: txId, ...receipt },
+                totals: { wagesPaise: nextWagesAdj, loansPaise: nextLoans, expensesPaise: nextExpenses }
+            };
+        });
+    }
+
+    // Inline balance edit saved as an immutable adjustment event with full before/after snapshots
+    async function recordMemberBalanceAdjustment({
+        memberId,
+        targetCategory,
+        targetBalancePaise,
+        date,
+        note = '',
+        draftId,
+        operatorUid = '',
+        firestore = db,
+        tasksSnapshot = trackerTasks,
+        membersSnapshot = trackerMembers
+    }) {
+        if (!memberId) throw new Error('Please select an employee.');
+        if (!['wage', 'expense', 'loan'].includes(targetCategory)) {
+            throw new Error('Invalid adjustment category.');
+        }
+        if (!Number.isInteger(targetBalancePaise) || targetBalancePaise < 0) {
+            throw new Error('Adjusted balance must be ₹0 or greater.');
+        }
+        const adjDate = date || (() => {
+            const t = new Date();
+            return formatLocalIsoDate(t.getFullYear(), t.getMonth(), t.getDate());
+        })();
+        const txCol = firestore.collection('member_transactions');
+        const totalsRef = firestore.collection('member_payment_totals').doc(memberId);
+        const txId = draftId || txCol.doc().id;
+        const txRef = txCol.doc(txId);
+        const wageStats = computeMemberAllTimeWageStats(memberId, tasksSnapshot, membersSnapshot);
+
+        return firestore.runTransaction(async (tx) => {
+            const existingSnap = await tx.get(txRef);
+            if (existingSnap && existingSnap.exists) {
+                const prev = existingSnap.data() || {};
+                if (prev.memberId === memberId && prev.kind === 'adjustment' && prev.targetCategory === targetCategory) {
+                    return { status: 'duplicate', id: txId, receipt: { id: txId, ...prev } };
+                }
+                throw new Error('Conflicting reuse of adjustment request ID.');
+            }
+
+            const totalsSnap = await tx.get(totalsRef);
+            const cur = (totalsSnap && totalsSnap.exists && totalsSnap.data()) ? totalsSnap.data() : {};
+            const curWagesAdj = Number(cur.wagesPaise) || 0;
+            const curLoans = Number(cur.loansPaise) || 0;
+            const curExpenses = Number(cur.expensesPaise) || 0;
+            const beforeSnapshots = buildFourWaySnapshots(curWagesAdj, curExpenses, curLoans, wageStats);
+
+            const curCatBalance = targetCategory === 'wage'
+                ? beforeSnapshots.wagesDuePaise
+                : (targetCategory === 'expense' ? beforeSnapshots.expensesDuePaise : beforeSnapshots.loansDuePaise);
+            const deltaPaise = targetBalancePaise - curCatBalance;
+            if (deltaPaise === 0) {
+                return { status: 'noop', id: null };
+            }
+
+            let nextWagesAdj = curWagesAdj;
+            let nextExpenses = curExpenses;
+            let nextLoans = curLoans;
+            let wageDeltaPaise = 0;
+            let expenseDeltaPaise = 0;
+            let loanDeltaPaise = 0;
+
+            if (targetCategory === 'wage') {
+                wageDeltaPaise = deltaPaise;
+                nextWagesAdj = curWagesAdj + deltaPaise;
+            } else if (targetCategory === 'expense') {
+                expenseDeltaPaise = deltaPaise;
+                nextExpenses = curExpenses + deltaPaise;
+            } else {
+                loanDeltaPaise = deltaPaise;
+                nextLoans = curLoans + deltaPaise;
+            }
+
+            const afterSnapshots = buildFourWaySnapshots(nextWagesAdj, nextExpenses, nextLoans, wageStats);
+            const catLabel = targetCategory === 'wage'
+                ? 'Wages due'
+                : (targetCategory === 'expense' ? 'Reimbursements due' : 'Loan due');
+            const nowTs = Date.now();
+            const cleanRef = String(note || `Inline ${catLabel} adjustment`).trim();
+            const receipt = {
+                memberId,
+                requestId: txId,
+                kind: 'adjustment',
+                targetCategory,
+                settlementCategory: `${catLabel} Adjustment`,
+                amountPaise: Math.abs(deltaPaise),
+                wageDeltaPaise,
+                expenseDeltaPaise,
+                loanDeltaPaise,
+                beforePaise: curCatBalance,
+                afterPaise: targetBalancePaise,
+                beforeSnapshots,
+                afterSnapshots,
+                wageStatus: afterSnapshots.wagesDuePaise <= 0 ? 'Cleared' : 'Partly paid',
+                allocations: [],
+                date: adjDate,
+                paymentDate: adjDate,
+                method: 'Adjustment',
+                note: cleanRef,
+                reference: cleanRef,
+                operatorUid: operatorUid || (typeof currentUser === 'string' ? currentUser : '') || 'operator',
+                createdAt: nowTs
+            };
+
+            tx.set(txRef, receipt);
+            tx.set(totalsRef, {
+                memberId,
+                wagesPaise: nextWagesAdj,
+                loansPaise: nextLoans,
+                expensesPaise: nextExpenses,
+                updatedAt: nowTs
+            }, { merge: true });
+
+            return {
+                status: 'created',
+                id: txId,
+                receipt: { id: txId, ...receipt },
                 totals: { wagesPaise: nextWagesAdj, loansPaise: nextLoans, expensesPaise: nextExpenses }
             };
         });
@@ -1769,7 +2510,9 @@ document.addEventListener('DOMContentLoaded', () => {
         reason = 'Linked reversal correction',
         draftReversalId,
         operatorUid = '',
-        firestore = db
+        firestore = db,
+        tasksSnapshot = trackerTasks,
+        membersSnapshot = trackerMembers
     }) {
         if (!memberId || !originalTxId) throw new Error('Missing receipt to reverse.');
         const txCol = firestore.collection('member_transactions');
@@ -1777,6 +2520,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const revId = draftReversalId || `rev_${originalTxId}`;
         const reversalRef = txCol.doc(revId);
         const totalsRef = firestore.collection('member_payment_totals').doc(memberId);
+        const wageStats = computeMemberAllTimeWageStats(memberId, tasksSnapshot, membersSnapshot);
 
         return firestore.runTransaction(async (tx) => {
             const existingRevSnap = await tx.get(reversalRef);
@@ -1796,6 +2540,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const curWagesAdj = Number(cur.wagesPaise) || 0;
             const curLoans = Number(cur.loansPaise) || 0;
             const curExpenses = Number(cur.expensesPaise) || 0;
+            const beforeSnapshots = buildFourWaySnapshots(curWagesAdj, curExpenses, curLoans, wageStats);
 
             // Compute inverse deltas from the original receipt
             const origWageDelta = orig.wageDeltaPaise !== undefined
@@ -1813,26 +2558,38 @@ document.addEventListener('DOMContentLoaded', () => {
             const nextWagesAdj = curWagesAdj - origWageDelta;
             const nextLoans = curLoans - origLoanDelta;
             const nextExpenses = curExpenses - origExpDelta;
+            const afterSnapshots = buildFourWaySnapshots(nextWagesAdj, nextExpenses, nextLoans, wageStats);
 
             const today = new Date();
             const revDate = formatLocalIsoDate(today.getFullYear(), today.getMonth(), today.getDate());
             const nowTs = Date.now();
+            const cleanReason = `${String(reason || 'Linked reversal').trim()} (reverses ${orig.date || originalTxId})`;
 
-            tx.set(reversalRef, {
+            const revReceipt = {
                 memberId,
+                requestId: revId,
                 kind: 'reversal',
+                settlementCategory: 'Linked Reversal',
                 reversesEventId: originalTxId,
                 reversedKind: orig.kind,
                 amountPaise: Number(orig.amountPaise) || 0,
                 wageDeltaPaise: -origWageDelta,
                 expenseDeltaPaise: -origExpDelta,
                 loanDeltaPaise: -origLoanDelta,
+                beforeSnapshots,
+                afterSnapshots,
+                wageStatus: afterSnapshots.wagesDuePaise <= 0 ? 'Cleared' : 'Partly paid',
+                allocations: [],
                 date: revDate,
+                paymentDate: revDate,
                 method: orig.method || 'Adjustment',
-                note: `${String(reason || 'Linked reversal').trim()} (reverses ${orig.date || originalTxId})`,
+                note: cleanReason,
+                reference: cleanReason,
                 operatorUid: operatorUid || (typeof currentUser === 'string' ? currentUser : '') || 'operator',
                 createdAt: nowTs
-            });
+            };
+
+            tx.set(reversalRef, revReceipt);
             tx.update(originalRef, { reversedByEventId: revId });
             tx.set(totalsRef, {
                 memberId,
@@ -1845,6 +2602,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return {
                 status: 'reversed',
                 id: revId,
+                receipt: { id: revId, ...revReceipt },
                 totals: { wagesPaise: nextWagesAdj, loansPaise: nextLoans, expensesPaise: nextExpenses }
             };
         });
@@ -2301,7 +3059,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         <div style="font-weight: 600; color: var(--text-primary); font-size: 0.85rem;" title="${escapeHtml(displayLabel)}">${escapeHtml(displayLabel)}</div>
                         ${m.role ? `<div style="font-size: 0.7rem; color: var(--text-muted); text-transform: uppercase;">${escapeHtml(m.role)}</div>` : ''}
                         ${window.isSuperAdmin ? `
-                            <button class="btn-delete-member" onclick="deleteMember('${escapeHtml(m.id)}', '${escapeHtml(m.name)}')" title="Delete Member" aria-label="Delete ${escapeHtml(m.name)}">&times;</button>
+                            <button type="button" class="btn-delete-member js-delete-member" data-member-id="${escapeHtml(m.id)}" data-member-name="${escapeHtml(m.name)}" title="Delete Member" aria-label="Delete ${escapeHtml(m.name)}">&times;</button>
                         ` : ''}
                     </div>
                 </th>
@@ -2366,7 +3124,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         );
                         cellContentHtml += `
                             <div class="task-card-item ${normStatus}${isHighlighted ? ' highlighted-search' : ''}" 
-                                 onclick="startEditTask('${escapeHtml(task.id)}')"
+                                 data-task-id="${escapeHtml(task.id)}"
                                  tabindex="0"
                                  role="button"
                                  aria-label="${escapeHtml(task.name)}, ${task.hours || 0} hours, ${normStatus}">
@@ -2382,8 +3140,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 
                 // Subtle centered '+' control matching worksync-theme.css
                 cellContentHtml += `
-                    <button class="btn-add-task-cell"
-                            onclick="openAddTaskPopup('${escapeHtml(member.name)}', '${escapeHtml(date.dateStr)}', '${escapeHtml(member.id)}')"
+                    <button type="button" class="btn-add-task-cell"
+                            data-member-name="${escapeHtml(member.name)}"
+                            data-date-str="${escapeHtml(date.dateStr)}"
+                            data-member-id="${escapeHtml(member.id)}"
                             aria-label="Add task for ${escapeHtml(member.name)} on ${escapeHtml(date.dateStr)}"
                             title="Log task">+</button>
                 `;
@@ -2398,6 +3158,39 @@ document.addEventListener('DOMContentLoaded', () => {
         });
 
         if (gridBody) gridBody.appendChild(gridFragment);
+
+        if (headerRow && !headerRow.dataset.boundDelegation) {
+            headerRow.dataset.boundDelegation = 'true';
+            headerRow.addEventListener('click', (e) => {
+                const delBtn = e.target.closest('.js-delete-member');
+                if (delBtn && delBtn.dataset.memberId) {
+                    window.deleteMember(delBtn.dataset.memberId, delBtn.dataset.memberName || '');
+                }
+            });
+        }
+
+        if (gridBody && !gridBody.dataset.boundDelegation) {
+            gridBody.dataset.boundDelegation = 'true';
+            gridBody.addEventListener('click', (e) => {
+                const taskCard = e.target.closest('.task-card-item[data-task-id]');
+                if (taskCard) {
+                    window.startEditTask(taskCard.dataset.taskId);
+                    return;
+                }
+                const addBtn = e.target.closest('.btn-add-task-cell');
+                if (addBtn) {
+                    window.openAddTaskPopup(addBtn.dataset.memberName || '', addBtn.dataset.dateStr || '', addBtn.dataset.memberId || '');
+                }
+            });
+            gridBody.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                const taskCard = e.target.closest('.task-card-item[data-task-id]');
+                if (taskCard) {
+                    e.preventDefault();
+                    window.startEditTask(taskCard.dataset.taskId);
+                }
+            });
+        }
         
         // Sync scroll indicators
         if (typeof updateHorizontalScrollIndicator === 'function') {
@@ -2589,12 +3382,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 ? getMemberDisplayNameById(res.memberId, trackerMembers, task.memberName)
                 : task.memberName;
             tr.innerHTML = `
-                <td>${escapeHtml(task.dateStr)}</td>
-                <td style="font-weight:600;">${escapeHtml(task.name)}</td>
-                <td>${escapeHtml(displayMember)}</td>
-                <td><span class="task-status-badge ${statusText}">${statusText.replace('-', ' ')}</span></td>
-                <td style="font-weight:700;color:var(--primary-color);">${task.hours || 0}h</td>
-                <td style="font-weight:700;color:var(--accent-color);">₹${task._calculatedCost}</td>
+                <td data-label="Date">${escapeHtml(task.dateStr)}</td>
+                <td data-label="Task" style="font-weight:600;">${escapeHtml(task.name)}</td>
+                <td data-label="Member">${escapeHtml(displayMember)}</td>
+                <td data-label="Status"><span class="task-status-badge ${statusText}">${statusText.replace('-', ' ')}</span></td>
+                <td data-label="Hours" style="font-weight:700;color:var(--primary-color);">${task.hours || 0}h</td>
+                <td data-label="Wages" style="font-weight:700;color:var(--accent-color);">₹${task._calculatedCost}</td>
             `;
             body.appendChild(tr);
         });
@@ -2672,10 +3465,10 @@ document.addEventListener('DOMContentLoaded', () => {
                         ? `${formatRupeesFromPaise(row.wagesDuePaise)} <span style="font-size:0.72rem;padding:2px 6px;border-radius:10px;background:rgba(56,189,248,0.15);color:#38bdf8;">Credit</span>`
                         : formatRupeesFromPaise(row.wagesDuePaise);
                     tr.innerHTML = `
-                        <td style="font-weight:600;">${escapeHtml(row.name)}</td>
-                        <td>${formatRupeesFromPaise(row.earnedPaise)}</td>
-                        <td>${formatRupeesFromPaise(row.totalWagesPaidPaise)}</td>
-                        <td style="font-weight:700;color:${dueColor};">${dueDisplay}</td>
+                        <td data-label="Member" style="font-weight:600;">${escapeHtml(row.name)}</td>
+                        <td data-label="All-Time Earned">${formatRupeesFromPaise(row.earnedPaise)}</td>
+                        <td data-label="Paid">${formatRupeesFromPaise(row.totalWagesPaidPaise)}</td>
+                        <td data-label="Wage Due" style="font-weight:700;color:${dueColor};">${dueDisplay}</td>
                     `;
                     allTimeFrag.appendChild(tr);
                 });
@@ -2775,12 +3568,12 @@ document.addEventListener('DOMContentLoaded', () => {
                 const statusLabel = isPaid ? '✓ Historical Paid' : (isAmbiguous ? '⚠ Ambiguous Owner' : 'Via Member Payments');
 
                 tr.innerHTML = `
-                    <td style="color:var(--text-secondary);font-size:0.85rem;white-space:nowrap;">${escapeHtml(entry.dateStr)}</td>
-                    <td style="font-weight:600;">${escapeHtml(entry.memberName)}</td>
-                    <td><span style="text-transform:capitalize;background:rgba(148,163,184,0.1);padding:2px 8px;border-radius:4px;font-size:0.8rem;">${escapeHtml(entry.wageCategory)}</span></td>
-                    <td style="color:var(--text-secondary);font-size:0.82rem;">${escapeHtml(entry.breakdown)}</td>
-                    <td style="font-weight:700;color:var(--accent-color);">₹${cost.toFixed(2)}</td>
-                    <td><span style="padding:3px 10px;border-radius:12px;font-size:0.75rem;font-weight:600;letter-spacing:0.3px;${badgeStyle}">${statusLabel}</span></td>
+                    <td data-label="Date" style="color:var(--text-secondary);font-size:0.85rem;white-space:nowrap;">${escapeHtml(entry.dateStr)}</td>
+                    <td data-label="Member" style="font-weight:600;">${escapeHtml(entry.memberName)}</td>
+                    <td data-label="Category"><span style="text-transform:capitalize;background:rgba(148,163,184,0.1);padding:2px 8px;border-radius:4px;font-size:0.8rem;">${escapeHtml(entry.wageCategory)}</span></td>
+                    <td data-label="Breakdown" style="color:var(--text-secondary);font-size:0.82rem;">${escapeHtml(entry.breakdown)}</td>
+                    <td data-label="Calculated Wage" style="font-weight:700;color:var(--accent-color);">₹${cost.toFixed(2)}</td>
+                    <td data-label="Status"><span style="padding:3px 10px;border-radius:12px;font-size:0.75rem;font-weight:600;letter-spacing:0.3px;${badgeStyle}">${statusLabel}</span></td>
                 `;
                 detailsFragment.appendChild(tr);
             }
@@ -2816,9 +3609,9 @@ document.addEventListener('DOMContentLoaded', () => {
         sortedMembers.forEach(member => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td style="font-weight:600;">${escapeHtml(member.name)}</td>
-                <td>${member.tasks} tasks</td>
-                <td style="font-weight:700;color:var(--accent-color);">₹${member.total.toFixed(2)}</td>
+                <td data-label="Member" style="font-weight:600;">${escapeHtml(member.name)}</td>
+                <td data-label="Total Tasks">${member.tasks} tasks</td>
+                <td data-label="Total Wages" style="font-weight:700;color:var(--accent-color);">₹${member.total.toFixed(2)}</td>
             `;
             summaryFragment.appendChild(tr);
         });
@@ -2843,36 +3636,82 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function updateMemberPaymentsAccessUI() {
         const recordCard = document.getElementById('mpRecordCard');
-        const form = document.getElementById('memberPaymentForm');
-        const readOnlyNotice = document.getElementById('mpReadOnlyNotice');
         const readOnlyBadge = document.getElementById('mpReadOnlyBadge');
-        const submitBtn = document.getElementById('mpSubmitBtn');
+        const newRunBtn = document.getElementById('mpNewPayRunBtn');
+        const offlineBadge = document.getElementById('mpOfflineBadge');
+        const resetOfflineBtn = document.getElementById('mpResetOfflineBtn');
         const canRecord = Boolean(window.isSuperAdmin);
-        if (recordCard) recordCard.style.display = canRecord ? 'block' : 'none';
-        if (readOnlyNotice) readOnlyNotice.style.display = 'none';
+        const isOfflineMode = Boolean(db && db.isOfflineSandbox);
+
+        if (recordCard) recordCard.style.display = canRecord ? 'flex' : 'none';
         if (readOnlyBadge) readOnlyBadge.style.display = canRecord ? 'none' : 'inline-block';
-        if (form) {
-            Array.from(form.elements).forEach(el => {
-                if (el && el.id) el.disabled = !canRecord;
-            });
-        }
-        if (submitBtn) {
-            submitBtn.style.display = canRecord ? 'inline-flex' : 'none';
-        }
+        if (newRunBtn) newRunBtn.style.display = canRecord ? 'inline-flex' : 'none';
+        if (offlineBadge) offlineBadge.style.display = isOfflineMode ? 'inline-flex' : 'none';
+        if (resetOfflineBtn) resetOfflineBtn.style.display = (isOfflineMode && canRecord) ? 'inline-flex' : 'none';
+        document.querySelectorAll('.mp-card-edit-btn').forEach(btn => {
+            btn.style.display = canRecord ? 'inline-flex' : 'none';
+        });
+        if (!canRecord) closeAllInlineBalanceEditors();
     }
 
     const mpKindMeta = {
-        wagePayment: { label: 'Wage Paid', effect: 'Reduces Wages Due', categoryGroup: 'wages' },
-        loan: { label: 'Member Lent Money', effect: 'Increases Loan Due', categoryGroup: 'loans' },
-        loanPayment: { label: 'Loan Repaid', effect: 'Reduces Loan Due', categoryGroup: 'loans' },
-        expense: { label: 'Expense Logged', effect: 'Expense', categoryGroup: 'expenses' },
-        expensePayment: { label: 'Expense Reimbursed', effect: 'Reduces Expenses Due', categoryGroup: 'expenses' },
+        wagePayment: { label: 'Wages', effect: 'Reduces Wages due', categoryGroup: 'wages' },
+        loan: { label: 'Member Lent Money', effect: 'Increases Loan due', categoryGroup: 'loans' },
+        loanPayment: { label: 'Loan repayment', effect: 'Reduces Loan due', categoryGroup: 'loans' },
+        expense: { label: 'Approved reimbursement', effect: 'Adds Reimbursement due', categoryGroup: 'expenses' },
+        expensePayment: { label: 'Approved reimbursement', effect: 'Reduces Reimbursements due', categoryGroup: 'expenses' },
+        adjustment: { label: 'Balance Adjustment', effect: 'Inline Balance Edit', categoryGroup: 'adjustments' },
         reversal: { label: 'Linked Reversal', effect: 'Reverses Receipt', categoryGroup: 'reversals' },
         historicalWagePaid: { label: 'Historical Paid Task', effect: 'Settled via Task Flag', categoryGroup: 'wages' }
     };
 
+    const PAYRUN_STORAGE_KEY = 'worksync_payrun_state_v1';
     let mpHistoryLimit = 15;
     let draftSettlementModalTxId = '';
+    let pinnedModalMemberId = '';
+    let activeMpTab = 'settlement';
+
+    function loadPayRunState() {
+        const today = new Date();
+        const defaultDate = formatLocalIsoDate(today.getFullYear(), today.getMonth(), today.getDate());
+        const fallback = {
+            runId: `run_${Date.now().toString(36)}`,
+            active: false,
+            date: defaultDate,
+            method: 'UPI',
+            refPrefix: '',
+            selectedIds: {},
+            entries: {}
+        };
+        try {
+            const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(PAYRUN_STORAGE_KEY) : null;
+            if (!raw) return fallback;
+            const parsed = JSON.parse(raw);
+            return {
+                runId: parsed.runId || fallback.runId,
+                active: Boolean(parsed.active),
+                date: parsed.date || defaultDate,
+                method: parsed.method || 'UPI',
+                refPrefix: parsed.refPrefix || '',
+                selectedIds: (parsed.selectedIds && typeof parsed.selectedIds === 'object') ? parsed.selectedIds : {},
+                entries: (parsed.entries && typeof parsed.entries === 'object') ? parsed.entries : {}
+            };
+        } catch (e) {
+            return fallback;
+        }
+    }
+
+    let payRunState = loadPayRunState();
+
+    function savePayRunState() {
+        try {
+            if (typeof sessionStorage !== 'undefined') {
+                sessionStorage.setItem(PAYRUN_STORAGE_KEY, JSON.stringify(payRunState));
+            }
+        } catch (e) {
+            // Ignore session storage unavailability
+        }
+    }
 
     function getMemberAvailableDuePaise(memberId, kind) {
         if (!memberId) return 0;
@@ -2883,25 +3722,41 @@ document.addEventListener('DOMContentLoaded', () => {
         return 0;
     }
 
-    function populateMemberTaskDropdown(selectEl, memberId) {
-        if (!selectEl) return;
-        const prev = selectEl.value;
-        selectEl.innerHTML = '<option value="">None</option>';
-        if (!memberId) return;
-        const memberTasks = trackerTasks
-            .filter(t => {
-                const res = resolveTaskMemberId(t, trackerMembers);
-                return res.status === 'matched' && res.memberId === memberId;
-            })
-            .slice(0, 30);
-        memberTasks.forEach(t => {
-            selectEl.innerHTML += `<option value="${escapeHtml(t.id)}">${escapeHtml(t.dateStr)} — ${escapeHtml(t.name || t.wageCategory)}</option>`;
+    function closeAllInlineBalanceEditors() {
+        document.querySelectorAll('.mp-inline-edit').forEach(el => {
+            el.style.display = 'none';
         });
-        if (prev && Array.from(selectEl.options).some(o => o.value === prev)) selectEl.value = prev;
     }
 
-    function buildSettlementPreviewText({ memberId, kind, amountPaise, payer = 'member', businessPaidPaise = 0, targetItemId = '' }) {
-        if (!memberId) return 'Select a member to preview balance changes.';
+    function getReceiptSnapshotPair(item) {
+        if (item.beforeSnapshots && item.afterSnapshots) {
+            return {
+                before: item.beforeSnapshots,
+                after: item.afterSnapshots
+            };
+        }
+        const beforeSingle = Number(item.beforePaise) || 0;
+        const afterSingle = Number(item.afterPaise) || 0;
+        const isWage = item.kind === 'wagePayment' || item.kind === 'historicalWagePaid';
+        const isExp = item.kind === 'expensePayment' || item.kind === 'expense';
+        const isLoan = item.kind === 'loanPayment' || item.kind === 'loan';
+        const before = {
+            wagesDuePaise: isWage ? beforeSingle : 0,
+            expensesDuePaise: isExp ? beforeSingle : 0,
+            loansDuePaise: isLoan ? beforeSingle : 0,
+            totalOutstandingPaise: beforeSingle
+        };
+        const after = {
+            wagesDuePaise: isWage ? afterSingle : 0,
+            expensesDuePaise: isExp ? afterSingle : 0,
+            loansDuePaise: isLoan ? afterSingle : 0,
+            totalOutstandingPaise: afterSingle
+        };
+        return { before, after };
+    }
+
+    function buildSettlementPreviewText({ memberId, kind, amountPaise, targetItemId = '' }) {
+        if (!memberId) return 'Select an employee to preview balance changes.';
         const bal = computeMemberBalancesPaise(memberId, trackerTasks, trackerMembers, memberPaymentTotalsById);
         if (kind === 'wagePayment' || kind === 'expensePayment' || kind === 'loanPayment') {
             const cat = kind === 'wagePayment' ? 'wage' : (kind === 'expensePayment' ? 'expense' : 'loan');
@@ -2921,49 +3776,63 @@ document.addEventListener('DOMContentLoaded', () => {
                     allocHtml = `<div style="margin-top:0.35rem;color:#b91c1c;">${escapeHtml(e.message)}</div>`;
                 }
             } else if (amountPaise > before) {
-                allocHtml = `<div style="margin-top:0.35rem;color:#b91c1c;">Amount exceeds current ${cat} due (${formatRupeesFromPaise(Math.max(0, before))}).</div>`;
+                allocHtml = `<div style="margin-top:0.35rem;color:#b91c1c;">Amount exceeds current due (${formatRupeesFromPaise(Math.max(0, before))}).</div>`;
             }
-            return `<div><strong>Before:</strong> ${formatRupeesFromPaise(before)} &nbsp;|&nbsp; <strong>Deduction:</strong> ${formatRupeesFromPaise(amountPaise)} &nbsp;|&nbsp; <strong>Remaining Due:</strong> ${formatRupeesFromPaise(after)}</div>${allocHtml}`;
-        }
-        if (kind === 'expense') {
-            if (payer === 'business_cash' || payer === 'existing_loan') {
-                return `<strong>Cost Only:</strong> ${formatRupeesFromPaise(amountPaise)} paid via ${payer === 'business_cash' ? 'Business Cash' : 'Existing Loan'}. Reimbursement due stays <strong>${formatRupeesFromPaise(bal.expensesDuePaise)}</strong>.`;
-            }
-            if (payer === 'mixed') {
-                return `<strong>Mixed Expense:</strong> Member reimbursable <strong>+${formatRupeesFromPaise(amountPaise)}</strong> + Business portion <strong>${formatRupeesFromPaise(businessPaidPaise)}</strong> &rarr; New Expenses Due: <strong>${formatRupeesFromPaise(bal.expensesDuePaise + amountPaise)}</strong>.`;
-            }
-            return `<strong>Member Paid:</strong> Expenses Due increases from ${formatRupeesFromPaise(bal.expensesDuePaise)} to <strong>${formatRupeesFromPaise(bal.expensesDuePaise + amountPaise)}</strong>.`;
-        }
-        if (kind === 'loan') {
-            return `<strong>Member Loan:</strong> Loan Due increases from ${formatRupeesFromPaise(bal.loansDuePaise)} to <strong>${formatRupeesFromPaise(bal.loansDuePaise + amountPaise)}</strong>.`;
+            const nextStatus = kind === 'wagePayment' && amountPaise > 0 && amountPaise <= before
+                ? (after <= 0 ? 'Cleared' : 'Partly paid')
+                : '';
+            const statusHint = nextStatus ? ` &nbsp;|&nbsp; <strong>Status:</strong> ${nextStatus}` : '';
+            return `<div><strong>Before:</strong> ${formatRupeesFromPaise(before)} &nbsp;|&nbsp; <strong>Paying:</strong> ${formatRupeesFromPaise(amountPaise)} &nbsp;|&nbsp; <strong>Remaining:</strong> ${formatRupeesFromPaise(after)}${statusHint}</div>${allocHtml}`;
         }
         return '';
     }
 
-    function updateInlineFormPreview() {
-        const kind = document.getElementById('mpKindSelect')?.value || 'wagePayment';
-        const expWrap = document.getElementById('mpInlineExpenseFields');
-        const payer = document.getElementById('mpExpensePayerSelect')?.value || 'member';
-        const bizWrap = document.getElementById('mpInlineBusinessAmountWrap');
-        const previewBox = document.getElementById('mpInlinePreviewBox');
-        if (expWrap) expWrap.style.display = kind === 'expense' ? 'grid' : 'none';
-        if (bizWrap) bizWrap.style.display = (kind === 'expense' && payer === 'mixed') ? 'block' : 'none';
-        if (previewBox) {
-            const amtPaise = rupeesToPaise(document.getElementById('mpAmountInput')?.value);
-            const bizPaise = rupeesToPaise(document.getElementById('mpExpenseBusinessAmountInput')?.value);
-            if (amtPaise > 0 && selectedPaymentMemberId) {
-                previewBox.style.display = 'block';
-                previewBox.innerHTML = buildSettlementPreviewText({
-                    memberId: selectedPaymentMemberId,
-                    kind,
-                    amountPaise: amtPaise,
-                    payer,
-                    businessPaidPaise: bizPaise
-                });
+    function renderEmployeeChips() {
+        const chipRow = document.getElementById('mpMemberChipRow');
+        const bannerLabel = document.getElementById('mpSelectedEmployeeLabel');
+        const bannerIdTag = document.getElementById('mpSelectedEmployeeIdTag');
+        if (chipRow) {
+            if (trackerMembers.length === 0) {
+                chipRow.innerHTML = '<span style="font-size:0.84rem;color:var(--text-muted);">No team members found in Task Tracker.</span>';
             } else {
-                previewBox.style.display = 'none';
-                previewBox.innerHTML = '';
+                chipRow.innerHTML = trackerMembers.map(m => {
+                    const isActive = m.id === selectedPaymentMemberId;
+                    const chipLabel = formatEmployeeChipLabel(m, trackerMembers);
+                    return `
+                        <button type="button"
+                                class="mp-chip${isActive ? ' active' : ''}"
+                                role="option"
+                                aria-selected="${isActive ? 'true' : 'false'}"
+                                data-member-id="${escapeHtml(m.id)}">
+                            ${escapeHtml(chipLabel)}
+                        </button>
+                    `;
+                }).join('');
+
+                if (!chipRow.dataset.boundDelegation) {
+                    chipRow.dataset.boundDelegation = 'true';
+                    chipRow.addEventListener('click', (e) => {
+                        const chip = e.target.closest('.mp-chip[data-member-id]');
+                        if (!chip) return;
+                        selectedPaymentMemberId = chip.dataset.memberId;
+                        mpHistoryLimit = 15;
+                        draftSettlementModalTxId = generateDraftTransactionId();
+                        closeAllInlineBalanceEditors();
+                        renderMemberPaymentsSection();
+                    });
+                }
             }
+        }
+
+        const activeMember = trackerMembers.find(m => m.id === selectedPaymentMemberId);
+        if (bannerLabel) {
+            bannerLabel.textContent = activeMember
+                ? formatEmployeeChipLabel(activeMember, trackerMembers)
+                : 'Select an employee';
+        }
+        if (bannerIdTag) {
+            bannerIdTag.textContent = activeMember ? `· ${activeMember.id}` : '';
+            bannerIdTag.style.display = activeMember ? 'inline' : 'none';
         }
     }
 
@@ -2989,30 +3858,390 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
+    function renderReceiptCards(visibleHistory, listEl) {
+        if (!listEl) return;
+        if (visibleHistory.length === 0) {
+            listEl.innerHTML = '<p class="mp-empty-state">No new payments recorded for this employee.</p>';
+            return;
+        }
+
+        const frag = document.createDocumentFragment();
+        visibleHistory.forEach(item => {
+            const meta = mpKindMeta[item.kind] || { label: item.kind, effect: '' };
+            const isReversed = Boolean(item.reversedByEventId);
+            const snapPair = getReceiptSnapshotPair(item);
+            const card = document.createElement('article');
+            card.className = `mp-receipt-card${isReversed ? ' is-reversed' : ''}`;
+            card.dataset.receiptId = item.requestId || item.id || '';
+
+            const catTitle = item.settlementCategory || meta.label;
+            const paymentDateStr = item.paymentDate || item.date || '';
+            const refStr = item.reference || item.note || '';
+            const receiptIdStr = item.requestId || item.id || '';
+
+            let statusPillHtml = '';
+            if (isReversed || item.kind === 'reversal') {
+                statusPillHtml = `<span class="mp-status-pill reversed">${item.kind === 'reversal' ? 'Reversal' : 'Reversed'}</span>`;
+            } else if (item.kind === 'adjustment') {
+                statusPillHtml = '<span class="mp-status-pill adjustment">Adjustment</span>';
+            } else {
+                const badgeLabel = item.wageStatus || (snapPair.after.wagesDuePaise <= 0 ? 'Cleared' : 'Partly paid');
+                const pillCls = badgeLabel === 'Cleared' ? 'cleared' : 'partly-paid';
+                statusPillHtml = `<span class="mp-status-pill ${pillCls}">${escapeHtml(badgeLabel)}</span>`;
+            }
+
+            const clearedText = item.kind === 'adjustment'
+                ? `${formatSettlementDisplayRupees(item.amountPaise)} adjusted`
+                : (item.kind === 'reversal'
+                    ? `${formatSettlementDisplayRupees(item.amountPaise)} reversed`
+                    : `${formatSettlementDisplayRupees(item.amountPaise)} cleared`);
+
+            let dueRemainingAfter = snapPair.after.wagesDuePaise;
+            if (item.kind === 'expensePayment') dueRemainingAfter = snapPair.after.expensesDuePaise;
+            else if (item.kind === 'loanPayment') dueRemainingAfter = snapPair.after.loansDuePaise;
+
+            const allocText = Array.isArray(item.allocations) && item.allocations.length > 0
+                ? `<div style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.65rem;"><strong>Allocated items:</strong> ${escapeHtml(item.allocations.slice(0, 4).map(a => `${a.workDate || ''} ${a.description} (${formatSettlementDisplayRupees(a.amountPaise)})`).join(', '))}${item.allocations.length > 4 ? ` +${item.allocations.length - 4} more` : ''}</div>`
+                : '';
+
+            const canReverse = window.isSuperAdmin && !item.isHistorical && item.kind !== 'reversal' && !isReversed;
+            const actionBtn = canReverse
+                ? `<button type="button" class="mp-inline-cancel-cta js-reverse-receipt" data-tx-id="${escapeHtml(item.id)}" style="flex:0 0 auto;min-height:30px;padding:0.2rem 0.65rem;font-size:0.74rem;">Reverse</button>`
+                : '';
+
+            card.innerHTML = `
+                <div class="mp-receipt-header">
+                    <div>
+                        <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                            <strong style="font-size:0.98rem;color:var(--text-primary);">${escapeHtml(catTitle)}</strong>
+                            ${statusPillHtml}
+                            <span style="font-weight:700;color:var(--brand-primary);">${escapeHtml(clearedText)}</span>
+                            <span style="font-size:0.8rem;color:var(--text-secondary);">(${escapeHtml(formatSettlementDisplayRupees(dueRemainingAfter))} due)</span>
+                        </div>
+                        <div class="mp-receipt-id">Receipt ID: ${escapeHtml(receiptIdStr)}</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:0.5rem;">
+                        ${actionBtn}
+                    </div>
+                </div>
+                <div class="mp-receipt-meta">
+                    <span>Method: <strong>${escapeHtml(item.method || '—')}</strong></span>
+                    <span>Date: <strong>${escapeHtml(paymentDateStr || '—')}</strong></span>
+                    ${refStr ? `<span>Ref: <strong>${escapeHtml(refStr)}</strong></span>` : ''}
+                    ${item.operatorUid ? `<span>Recorded by: <strong>${escapeHtml(item.operatorUid)}</strong></span>` : ''}
+                </div>
+                ${allocText}
+                <div class="mp-receipt-table-wrap">
+                    <table class="mp-snapshot-table" aria-label="Before and after balances for receipt ${escapeHtml(receiptIdStr)}">
+                        <thead>
+                            <tr>
+                                <th>Balance</th>
+                                <th>Before</th>
+                                <th>After</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            <tr>
+                                <td>Wages due</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.before.wagesDuePaise))}</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.after.wagesDuePaise))}</td>
+                            </tr>
+                            <tr>
+                                <td>Approved reimbursements due</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.before.expensesDuePaise))}</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.after.expensesDuePaise))}</td>
+                            </tr>
+                            <tr>
+                                <td>Employee loan still owed</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.before.loansDuePaise))}</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.after.loansDuePaise))}</td>
+                            </tr>
+                            <tr>
+                                <td>Total outstanding</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.before.totalOutstandingPaise))}</td>
+                                <td>${escapeHtml(formatSettlementDisplayRupees(snapPair.after.totalOutstandingPaise))}</td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            `;
+            frag.appendChild(card);
+        });
+
+        listEl.innerHTML = '';
+        listEl.appendChild(frag);
+        if (!listEl.dataset.boundDelegation) {
+            listEl.dataset.boundDelegation = 'true';
+            listEl.addEventListener('click', (e) => {
+                const btn = e.target.closest('.js-reverse-receipt');
+                if (btn && btn.dataset.txId) {
+                    window.reverseReceiptAction(btn.dataset.txId);
+                }
+            });
+        }
+    }
+
+    function renderPayRunPanel() {
+        const payRunBody = document.getElementById('mpPayRunBody');
+        const summaryEl = document.getElementById('mpPayRunSummaryStrip');
+        const countLineEl = document.getElementById('mpPayRunCountLine');
+        const draftMetaEl = document.getElementById('mpPayRunDraftMeta');
+        const drawerEl = document.getElementById('mpPayRunTransferDrawer');
+        const selectAllEl = document.getElementById('mpPayRunSelectAll');
+        const dateEl = document.getElementById('mpPayRunDateInput');
+        const methodEl = document.getElementById('mpPayRunMethodSelect');
+        const prefixEl = document.getElementById('mpPayRunRefPrefixInput');
+
+        if (dateEl && !dateEl.value) dateEl.value = payRunState.date;
+        if (methodEl) methodEl.value = payRunState.method;
+        if (prefixEl) prefixEl.value = payRunState.refPrefix || '';
+        if (drawerEl) drawerEl.style.display = payRunState.active ? 'block' : 'none';
+        if (draftMetaEl) {
+            draftMetaEl.textContent = payRunState.active
+                ? `Approved batch ${payRunState.runId} · confirm individual transfers (pending/failed stay outstanding)`
+                : 'Draft · live tracker balances';
+        }
+        if (!payRunBody) return;
+
+        if (trackerMembers.length === 0) {
+            if (countLineEl) countLineEl.textContent = '0 employees · ₹0';
+            if (selectAllEl) {
+                selectAllEl.checked = false;
+                selectAllEl.disabled = true;
+            }
+            payRunBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--text-muted);padding:1rem;">No employees found.</td></tr>';
+            return;
+        }
+
+        const canOperate = Boolean(window.isSuperAdmin);
+        let selectedPayablePaise = 0;
+        let payableCount = 0;
+        let selectedPayableCount = 0;
+
+        const rowsHtml = trackerMembers.map(member => {
+            const bal = computeMemberBalancesPaise(member.id, trackerTasks, trackerMembers, memberPaymentTotalsById);
+            const wagesDuePaise = Math.max(0, bal.wagesDuePaise);
+            const expensesDuePaise = Math.max(0, bal.expensesDuePaise);
+            const totalPayablePaise = wagesDuePaise + expensesDuePaise;
+            const hasPayable = totalPayablePaise > 0;
+
+            const queueEntry = payRunState.active ? payRunState.entries[member.id] : null;
+            const isConfirmed = Boolean(queueEntry && queueEntry.status === 'confirmed');
+            const isFailed = Boolean(queueEntry && queueEntry.status === 'failed');
+            const isQueuedPending = Boolean(queueEntry && queueEntry.status === 'pending');
+
+            if (hasPayable) payableCount += 1;
+            const isChecked = hasPayable && !isConfirmed && payRunState.selectedIds[member.id] !== false;
+            if (isChecked) {
+                selectedPayableCount += 1;
+                selectedPayablePaise += totalPayablePaise;
+            }
+
+            let statusHtml = '';
+            if (payRunState.active && queueEntry) {
+                if (isConfirmed) {
+                    statusHtml = '<span class="mp-payrun-status confirmed">Confirmed</span>';
+                } else if (isFailed) {
+                    statusHtml = `<span class="mp-payrun-status failed" title="${escapeHtml(queueEntry.errorMsg || 'Failed')}">Failed · Outstanding</span>`;
+                } else {
+                    statusHtml = '<span class="mp-payrun-status pending">Pending transfer</span>';
+                }
+            } else if (!hasPayable) {
+                statusHtml = 'Cleared';
+            } else if (bal.totalWagesPaidPaise > 0) {
+                statusHtml = 'Partly paid';
+            } else {
+                statusHtml = 'Outstanding';
+            }
+
+            const empLabel = formatEmployeeChipLabel(member, trackerMembers);
+            const queueBtnsHtml = (canOperate && payRunState.active && queueEntry && !isConfirmed && hasPayable)
+                ? `
+                    <button type="button" class="mp-inline-save-cta js-payrun-confirm" data-member-id="${escapeHtml(member.id)}" style="flex:0 0 auto;min-height:34px;padding:0.3rem 0.65rem;font-size:0.76rem;">Confirm</button>
+                    <button type="button" class="mp-inline-cancel-cta js-payrun-fail" data-member-id="${escapeHtml(member.id)}" style="flex:0 0 auto;min-height:34px;padding:0.3rem 0.6rem;font-size:0.76rem;color:var(--status-danger-text);border-color:var(--status-danger-border);background:var(--status-danger-bg);">Fail</button>
+                `
+                : '';
+
+            return `
+                <tr data-member-id="${escapeHtml(member.id)}">
+                    <td data-label="Select" class="mp-col-check">
+                        <input type="checkbox"
+                               class="mp-payrun-checkbox js-payrun-check"
+                               data-member-id="${escapeHtml(member.id)}"
+                               ${isChecked ? 'checked' : ''}
+                               ${(!hasPayable || !canOperate || isConfirmed) ? 'disabled' : ''}
+                               aria-label="Select ${escapeHtml(empLabel)}">
+                    </td>
+                    <td data-label="Employee" style="font-weight:600;">${escapeHtml(empLabel)}</td>
+                    <td data-label="Wages due">${escapeHtml(formatSettlementDisplayRupees(wagesDuePaise))}</td>
+                    <td data-label="Reimbursements">${escapeHtml(formatSettlementDisplayRupees(expensesDuePaise))}</td>
+                    <td data-label="Status">${statusHtml}</td>
+                    <td data-label="Action">
+                        <div style="display:flex;gap:0.4rem;flex-wrap:wrap;align-items:center;">
+                            ${queueBtnsHtml}
+                            <button type="button" class="mp-open-emp-btn js-payrun-open-emp" data-member-id="${escapeHtml(member.id)}">Open employee</button>
+                        </div>
+                    </td>
+                </tr>
+            `;
+        }).join('');
+
+        payRunBody.innerHTML = rowsHtml;
+
+        if (countLineEl) {
+            countLineEl.textContent = `${trackerMembers.length} employees · ${formatSettlementDisplayRupees(selectedPayablePaise)}`;
+        }
+        if (selectAllEl) {
+            selectAllEl.disabled = !canOperate || payableCount === 0;
+            selectAllEl.checked = payableCount > 0 && selectedPayableCount === payableCount;
+        }
+
+        if (summaryEl) {
+            const entriesList = Object.values(payRunState.entries || {});
+            const confirmedCount = entriesList.filter(e => e.status === 'confirmed').length;
+            const failedCount = entriesList.filter(e => e.status === 'failed').length;
+            const pendingCount = entriesList.filter(e => e.status === 'pending').length;
+            summaryEl.innerHTML = `
+                <span>Run ID: <strong>${escapeHtml(payRunState.runId)}</strong></span>
+                <span>Confirmed: <strong style="color:var(--status-success-text);">${confirmedCount}</strong></span>
+                <span>Pending: <strong style="color:var(--status-warning-text);">${pendingCount}</strong></span>
+                <span>Failed: <strong style="color:var(--status-danger-text);">${failedCount}</strong></span>
+            `;
+        }
+
+        if (!payRunBody.dataset.boundDelegation) {
+            payRunBody.dataset.boundDelegation = 'true';
+            payRunBody.addEventListener('change', (e) => {
+                const chk = e.target.closest('.js-payrun-check');
+                if (chk && chk.dataset.memberId) {
+                    payRunState.selectedIds[chk.dataset.memberId] = Boolean(chk.checked);
+                    savePayRunState();
+                    renderPayRunPanel();
+                }
+            });
+            payRunBody.addEventListener('click', async (e) => {
+                const openBtn = e.target.closest('.js-payrun-open-emp');
+                if (openBtn && openBtn.dataset.memberId) {
+                    selectedPaymentMemberId = openBtn.dataset.memberId;
+                    mpHistoryLimit = 15;
+                    draftSettlementModalTxId = generateDraftTransactionId();
+                    closeAllInlineBalanceEditors();
+                    switchMemberPaymentsTab('settlement');
+                    renderMemberPaymentsSection();
+                    return;
+                }
+
+                const confirmBtn = e.target.closest('.js-payrun-confirm');
+                if (confirmBtn) {
+                    if (!window.isSuperAdmin) return;
+                    const mId = confirmBtn.dataset.memberId;
+                    const bal = computeMemberBalancesPaise(mId, trackerTasks, trackerMembers, memberPaymentTotalsById);
+                    const wagesDuePaise = Math.max(0, bal.wagesDuePaise);
+                    const expensesDuePaise = Math.max(0, bal.expensesDuePaise);
+                    if (wagesDuePaise <= 0 && expensesDuePaise <= 0) {
+                        showToast('Already Cleared', 'No wages or reimbursements remaining for this employee.', 'info');
+                        return;
+                    }
+                    const date = document.getElementById('mpPayRunDateInput')?.value || payRunState.date;
+                    const method = document.getElementById('mpPayRunMethodSelect')?.value || payRunState.method;
+                    const prefix = (document.getElementById('mpPayRunRefPrefixInput')?.value || '').trim();
+                    const note = [prefix, 'Confirmed Pay Roll transfer'].filter(Boolean).join(' · ');
+
+                    confirmBtn.disabled = true;
+                    confirmBtn.textContent = 'Saving...';
+                    try {
+                        const receiptIds = [];
+                        if (wagesDuePaise > 0) {
+                            const wRes = await recordMemberTransaction({
+                                memberId: mId,
+                                kind: 'wagePayment',
+                                amountPaise: wagesDuePaise,
+                                date,
+                                method,
+                                note,
+                                draftId: `payrun_${payRunState.runId}_${mId}_wagePayment`
+                            });
+                            if (wRes && wRes.id) receiptIds.push(wRes.id);
+                        }
+                        if (expensesDuePaise > 0) {
+                            const eRes = await recordMemberTransaction({
+                                memberId: mId,
+                                kind: 'expensePayment',
+                                amountPaise: expensesDuePaise,
+                                date,
+                                method,
+                                note,
+                                draftId: `payrun_${payRunState.runId}_${mId}_expensePayment`
+                            });
+                            if (eRes && eRes.id) receiptIds.push(eRes.id);
+                        }
+                        payRunState.entries[mId] = {
+                            status: 'confirmed',
+                            receiptIds,
+                            errorMsg: ''
+                        };
+                        savePayRunState();
+                        renderMemberPaymentsSection();
+                        renderWagesTable();
+                        renderPayRunPanel();
+                        showToast('Transfer Confirmed', `Settled Pay Roll transfer (${receiptIds.join(', ') || 'saved'}).`, 'success');
+                    } catch (err) {
+                        payRunState.entries[mId] = {
+                            status: 'failed',
+                            receiptIds: [],
+                            errorMsg: err.message || 'Transfer confirmation rejected'
+                        };
+                        savePayRunState();
+                        renderPayRunPanel();
+                        showToast('Transfer Failed', err.message || 'Could not confirm transfer; balance left outstanding.', 'danger');
+                    }
+                    return;
+                }
+
+                const failBtn = e.target.closest('.js-payrun-fail');
+                if (failBtn) {
+                    if (!window.isSuperAdmin) return;
+                    const mId = failBtn.dataset.memberId;
+                    payRunState.entries[mId] = {
+                        ...(payRunState.entries[mId] || {}),
+                        status: 'failed',
+                        errorMsg: 'Marked failed before settlement'
+                    };
+                    savePayRunState();
+                    renderPayRunPanel();
+                    showToast('Marked Failed', 'Transfer marked failed; employee balance remains outstanding.', 'warning');
+                }
+            });
+        }
+    }
+
     function renderMemberPaymentsSection() {
         const selectEl = document.getElementById('memberPaymentMemberSelect');
-        const wagesDueEl = document.getElementById('mpWagesDue');
+        const heroWagesDueEl = document.getElementById('mpHeroWagesDue');
+        const heroProgressEl = document.getElementById('mpHeroProgressBar');
         const wagesMetaEl = document.getElementById('mpWagesMeta');
+        const heroPaidMetaEl = document.getElementById('mpHeroPaidMeta');
+        const wagesDueEl = document.getElementById('mpWagesDue');
+        const wagesStatusBadgeEl = document.getElementById('mpWagesStatusBadge');
         const loansDueEl = document.getElementById('mpLoansDue');
-        const loansMetaEl = document.getElementById('mpLoansMeta');
         const expensesDueEl = document.getElementById('mpExpensesDue');
-        const expensesMetaEl = document.getElementById('mpExpensesMeta');
         const totalOwedEl = document.getElementById('mpTotalOwed');
-        const historyBody = document.getElementById('mpHistoryBody');
+        const receiptListEl = document.getElementById('mpReceiptBlocksList');
         const loadMoreBtn = document.getElementById('mpHistoryLoadMoreBtn');
         const ambiguousWrap = document.getElementById('mpAmbiguousWrap');
         const ambiguousList = document.getElementById('mpAmbiguousList');
 
-        if (!selectEl) return;
+        if (!selectEl && !receiptListEl) return;
 
-        if (!selectedPaymentMemberId && selectEl.value) {
+        if (!selectedPaymentMemberId && selectEl && selectEl.value) {
             selectedPaymentMemberId = selectEl.value;
         }
-        if (selectedPaymentMemberId && selectEl.value !== selectedPaymentMemberId) {
+        if (selectedPaymentMemberId && selectEl && selectEl.value !== selectedPaymentMemberId) {
             selectEl.value = selectedPaymentMemberId;
         }
 
-        populateMemberTaskDropdown(document.getElementById('mpExpenseTaskSelect'), selectedPaymentMemberId);
+        renderEmployeeChips();
+        updateMemberPaymentsAccessUI();
 
         // Ambiguous legacy tasks panel (requires explicit per-record owner assignment)
         const ambiguousTasks = trackerTasks.filter(t => resolveTaskMemberId(t, trackerMembers).status === 'ambiguous');
@@ -3024,26 +4253,34 @@ document.addEventListener('DOMContentLoaded', () => {
                     const res = resolveTaskMemberId(task, trackerMembers);
                     const candidates = res.candidates || trackerMembers;
                     const row = document.createElement('div');
-                    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;padding:0.6rem 0.75rem;border-radius:6px;background:rgba(15,23,42,0.45);border:1px solid var(--border-color);';
+                    row.style.cssText = 'display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;padding:0.6rem 0.75rem;border-radius:8px;background:var(--bg-surface);border:1px solid var(--status-warning-border);';
                     const options = candidates.map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(formatMemberOptionLabel(c, trackerMembers))}</option>`).join('');
                     row.innerHTML = `
-                        <div style="font-size:0.82rem;">
+                        <div style="font-size:0.82rem;color:var(--text-primary);">
                             <strong>${escapeHtml(task.dateStr)}</strong> — ${escapeHtml(task.name || task.wageCategory)}
-                            <span style="color:var(--text-secondary);">(${escapeHtml(task.memberName)}, ${task.hours || 0}h, ₹${getTaskCalculatedCost(task).toFixed(2)})</span>
+                            <span style="color:var(--text-secondary);">(${escapeHtml(task.memberName)}, ${task.hours || 0}h, ${escapeHtml(formatSettlementDisplayRupees(Math.round(getTaskCalculatedCost(task) * 100)))})</span>
                         </div>
                         ${window.isSuperAdmin ? `
                             <div style="display:flex;gap:0.5rem;align-items:center;">
-                                <select id="ambig_sel_${escapeHtml(task.id)}" class="select-filter" style="min-width:170px;">
+                                <select id="ambig_sel_${escapeHtml(task.id)}" class="mp-light-select" style="min-width:170px;">
                                     <option value="">Identify owner...</option>
                                     ${options}
                                 </select>
-                                <button type="button" class="btn-primary" style="padding:0.35rem 0.75rem;font-size:0.78rem;"
-                                    onclick="assignAmbiguousTaskMember('${escapeHtml(task.id)}', document.getElementById('ambig_sel_${escapeHtml(task.id)}').value)">Assign</button>
+                                <button type="button" class="mp-inline-save-cta js-assign-ambiguous" data-task-id="${escapeHtml(task.id)}" style="flex:0 0 auto;padding:0.35rem 0.75rem;font-size:0.78rem;">Assign</button>
                             </div>
-                        ` : `<span style="font-size:0.78rem;color:var(--warn-color);">Needs Super Admin assignment</span>`}
+                        ` : `<span style="font-size:0.78rem;color:var(--status-warning-text);">Needs Super Admin assignment</span>`}
                     `;
                     ambiguousList.appendChild(row);
                 });
+                if (!ambiguousList.dataset.boundDelegation) {
+                    ambiguousList.dataset.boundDelegation = 'true';
+                    ambiguousList.addEventListener('click', (e) => {
+                        const btn = e.target.closest('.js-assign-ambiguous');
+                        if (!btn || !btn.dataset.taskId) return;
+                        const sel = document.getElementById(`ambig_sel_${btn.dataset.taskId}`);
+                        window.assignAmbiguousTaskMember(btn.dataset.taskId, sel ? sel.value : '');
+                    });
+                }
             } else {
                 ambiguousWrap.style.display = 'none';
                 ambiguousList.innerHTML = '';
@@ -3051,57 +4288,67 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         if (!selectedPaymentMemberId) {
-            if (wagesDueEl) wagesDueEl.textContent = '₹0.00';
-            if (loansDueEl) loansDueEl.textContent = '₹0.00';
-            if (expensesDueEl) expensesDueEl.textContent = '₹0.00';
-            if (totalOwedEl) totalOwedEl.textContent = '₹0.00';
-            if (historyBody) historyBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:1rem;">Select a team member to view balances and payment history.</td></tr>';
+            if (heroWagesDueEl) heroWagesDueEl.textContent = '₹0';
+            if (heroProgressEl) heroProgressEl.style.width = '0%';
+            if (wagesMetaEl) wagesMetaEl.textContent = 'Earned ₹0';
+            if (heroPaidMetaEl) heroPaidMetaEl.textContent = 'Paid ₹0';
+            if (wagesDueEl) wagesDueEl.textContent = '₹0';
+            if (wagesStatusBadgeEl) wagesStatusBadgeEl.style.display = 'none';
+            if (loansDueEl) loansDueEl.textContent = '₹0';
+            if (expensesDueEl) expensesDueEl.textContent = '₹0';
+            if (totalOwedEl) totalOwedEl.textContent = '₹0';
+            if (receiptListEl) receiptListEl.innerHTML = '<p class="mp-empty-state">Select an employee to view balances and settlement history.</p>';
             if (loadMoreBtn) loadMoreBtn.style.display = 'none';
+            renderPayRunPanel();
             return;
         }
 
         const balances = computeMemberBalancesPaise(selectedPaymentMemberId, trackerTasks, trackerMembers, memberPaymentTotalsById);
         const memberTxs = memberTransactions.filter(tx => tx.memberId === selectedPaymentMemberId);
 
-        // Compute active (non-reversed) category totals for card subtext
-        let totalLentPaise = 0;
-        let totalLoanRepaidPaise = 0;
-        let totalExpenseSpentPaise = 0;
-        let totalExpenseReimbursedPaise = 0;
-        memberTxs.forEach(tx => {
-            if (tx.reversedByEventId || tx.kind === 'reversal') return;
-            const amt = Number(tx.amountPaise) || 0;
-            if (tx.kind === 'loan') totalLentPaise += amt;
-            else if (tx.kind === 'loanPayment') totalLoanRepaidPaise += amt;
-            else if (tx.kind === 'expense') {
-                const payable = tx.payablePaise !== undefined ? Number(tx.payablePaise) || 0 : (tx.payer === 'business_cash' || tx.payer === 'existing_loan' ? 0 : amt);
-                totalExpenseSpentPaise += payable;
+        const wageStr = formatSettlementDisplayRupees(balances.wagesDuePaise);
+        const wageWithCreditHtml = balances.wagesDuePaise < 0
+            ? `${escapeHtml(wageStr)} <span class="mp-status-pill adjustment" style="font-size:0.68rem;">Credit</span>`
+            : escapeHtml(wageStr);
+
+        if (heroWagesDueEl) heroWagesDueEl.innerHTML = wageWithCreditHtml;
+        if (wagesDueEl) wagesDueEl.innerHTML = wageWithCreditHtml;
+
+        if (wagesStatusBadgeEl) {
+            wagesStatusBadgeEl.style.display = 'inline-flex';
+            if (balances.wagesDuePaise <= 0) {
+                wagesStatusBadgeEl.className = 'mp-status-pill cleared';
+                wagesStatusBadgeEl.textContent = 'Cleared';
+            } else if (balances.totalWagesPaidPaise > 0) {
+                wagesStatusBadgeEl.className = 'mp-status-pill partly-paid';
+                wagesStatusBadgeEl.textContent = 'Partly paid';
+            } else {
+                wagesStatusBadgeEl.className = 'mp-status-pill unpaid';
+                wagesStatusBadgeEl.textContent = 'Outstanding';
             }
-            else if (tx.kind === 'expensePayment') totalExpenseReimbursedPaise += amt;
-        });
-
-        if (wagesDueEl) {
-            wagesDueEl.innerHTML = balances.wagesDuePaise < 0
-                ? `${escapeHtml(formatRupeesFromPaise(balances.wagesDuePaise))} <span style="font-size:0.72rem;padding:2px 6px;border-radius:10px;background:rgba(56,189,248,0.15);color:#38bdf8;">Credit</span>`
-                : escapeHtml(formatRupeesFromPaise(balances.wagesDuePaise));
         }
-        if (wagesMetaEl) {
-            wagesMetaEl.textContent = `Earned ${formatRupeesFromPaise(balances.earnedPaise)} − Cleared ${formatRupeesFromPaise(balances.totalWagesPaidPaise)}`;
-        }
-        if (loansDueEl) loansDueEl.textContent = formatRupeesFromPaise(balances.loansDuePaise);
-        if (loansMetaEl) loansMetaEl.textContent = `Lent ${formatRupeesFromPaise(totalLentPaise)} − Repaid ${formatRupeesFromPaise(totalLoanRepaidPaise)}`;
-        if (expensesDueEl) expensesDueEl.textContent = formatRupeesFromPaise(balances.expensesDuePaise);
-        if (expensesMetaEl) expensesMetaEl.textContent = `Spent ${formatRupeesFromPaise(totalExpenseSpentPaise)} − Reimbursed ${formatRupeesFromPaise(totalExpenseReimbursedPaise)}`;
-        if (totalOwedEl) totalOwedEl.textContent = formatRupeesFromPaise(balances.totalOwedPaise);
+        const paidDisplayPaise = Math.max(0, balances.totalWagesPaidPaise);
+        const wageBasePaise = Math.max(0, balances.wagesDuePaise + paidDisplayPaise);
+        const progressPct = wageBasePaise > 0
+            ? Math.min(100, Math.round((paidDisplayPaise / wageBasePaise) * 100))
+            : (balances.wagesDuePaise <= 0 && (balances.earnedPaise > 0 || paidDisplayPaise > 0) ? 100 : 0);
 
-        // Filter & paginate dated history independently
+        if (heroProgressEl) heroProgressEl.style.width = `${progressPct}%`;
+        if (wagesMetaEl) wagesMetaEl.textContent = `Earned ${formatSettlementDisplayRupees(wageBasePaise)}`;
+        if (heroPaidMetaEl) heroPaidMetaEl.textContent = `Paid ${formatSettlementDisplayRupees(paidDisplayPaise)}`;
+
+        if (expensesDueEl) expensesDueEl.textContent = formatSettlementDisplayRupees(balances.expensesDuePaise);
+        if (loansDueEl) loansDueEl.textContent = formatSettlementDisplayRupees(balances.loansDuePaise);
+        if (totalOwedEl) totalOwedEl.textContent = formatSettlementDisplayRupees(balances.totalOwedPaise);
+
+        // Filter & paginate dated receipt blocks independently
         const catFilter = document.getElementById('mpHistoryCategoryFilter')?.value || 'all';
         const methodFilter = document.getElementById('mpHistoryMethodFilter')?.value || 'all';
 
         let combinedHistory = [...memberTxs, ...balances.historicalPaidItems].sort((a, b) => {
-            const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
-            if (dCmp !== 0) return dCmp;
-            return (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+            const cCmp = (Number(b.createdAt) || 0) - (Number(a.createdAt) || 0);
+            if (cCmp !== 0) return cCmp;
+            return String(b.date || '').localeCompare(String(a.date || ''));
         });
 
         if (catFilter !== 'all') {
@@ -3119,109 +4366,59 @@ document.addEventListener('DOMContentLoaded', () => {
             loadMoreBtn.style.display = combinedHistory.length > mpHistoryLimit ? 'inline-block' : 'none';
         }
 
-        if (historyBody) {
-            historyBody.innerHTML = '';
-            if (visibleHistory.length === 0) {
-                historyBody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-secondary);padding:1rem;">No payment or balance history matches the filter.</td></tr>';
-            } else {
-                const frag = document.createDocumentFragment();
-                visibleHistory.forEach(item => {
-                    const meta = mpKindMeta[item.kind] || { label: item.kind, effect: '' };
-                    const isReversed = Boolean(item.reversedByEventId);
-                    const tr = document.createElement('tr');
-                    if (isReversed) tr.style.opacity = '0.62';
-
-                    const detailParts = [];
-                    if (item.kind === 'expense') {
-                        const payerText = item.payer === 'business_cash' ? 'Business Cash (Cost Only)' : (item.payer === 'existing_loan' ? 'Existing Loan (Cost Only)' : (item.payer === 'mixed' ? `Mixed (Member ${formatRupeesFromPaise(item.memberPaidPaise)} + Business ${formatRupeesFromPaise(item.businessPaidPaise)})` : 'Member Paid'));
-                        detailParts.push(`[${item.category || 'other'} · ${payerText}]`);
-                    }
-                    if (item.note) detailParts.push(item.note);
-                    if (Array.isArray(item.allocations) && item.allocations.length > 0) {
-                        const allocSummary = item.allocations.slice(0, 3).map(a => `${a.workDate || ''} ${a.description} (${formatRupeesFromPaise(a.amountPaise)})`).join(', ');
-                        const extra = item.allocations.length > 3 ? ` +${item.allocations.length - 3} more` : '';
-                        detailParts.push(`Cleared: ${allocSummary}${extra}`);
-                    }
-                    if (item.operatorUid) detailParts.push(`By: ${item.operatorUid}`);
-                    if (isReversed) detailParts.push('(Reversed)');
-
-                    const snapshotText = (item.beforePaise !== undefined && item.afterPaise !== undefined)
-                        ? `${formatRupeesFromPaise(item.beforePaise)} &rarr; ${formatRupeesFromPaise(item.afterPaise)}`
-                        : meta.effect;
-
-                    const canReverse = window.isSuperAdmin && !item.isHistorical && item.kind !== 'reversal' && !isReversed;
-                    const actionCell = canReverse
-                        ? `<button type="button" class="btn-grid-action" style="padding:0.2rem 0.55rem;font-size:0.72rem;" onclick="reverseReceiptAction('${escapeHtml(item.id)}')">Reverse</button>`
-                        : `<span style="font-size:0.75rem;color:var(--text-secondary);">${isReversed ? 'Reversed' : (item.isHistorical ? 'Historical' : '—')}</span>`;
-
-                    tr.innerHTML = `
-                        <td style="white-space:nowrap;color:var(--text-secondary);font-size:0.85rem;">${escapeHtml(item.date || '')}</td>
-                        <td style="font-weight:600;">${escapeHtml(meta.label)}</td>
-                        <td>${escapeHtml(item.method || '')}</td>
-                        <td style="color:var(--text-secondary);font-size:0.8rem;">${escapeHtml(detailParts.join(' · ') || '—')}</td>
-                        <td style="white-space:nowrap;color:var(--text-secondary);font-size:0.8rem;">${snapshotText}</td>
-                        <td style="font-weight:700;color:var(--accent-color);">${escapeHtml(formatRupeesFromPaise(item.amountPaise))}</td>
-                        <td>${actionCell}</td>
-                    `;
-                    frag.appendChild(tr);
-                });
-                historyBody.appendChild(frag);
-            }
+        renderReceiptCards(visibleHistory, receiptListEl);
+        if (activeMpTab === 'payrun') {
+            renderPayRunPanel();
         }
-        updateInlineFormPreview();
     }
 
-    // Settlement Action Modal (Opaque Light Dialog with Auto-Focus, Prefill & Live Preview)
+    // Settlement Action Modal (Opaque Light Dialog with Pinned Member ID, Auto-Focus & Live Preview)
     const settlementModal = document.getElementById('settlementActionModal');
     const settlementModalForm = document.getElementById('settlementModalForm');
     const smKindSelect = document.getElementById('smKindSelect');
     const smAmountInput = document.getElementById('smAmountInput');
     const smTargetItemGroup = document.getElementById('smTargetItemGroup');
     const smTargetItemSelect = document.getElementById('smTargetItemSelect');
-    const smExpenseFields = document.getElementById('smExpenseFields');
-    const smExpensePayerSelect = document.getElementById('smExpensePayerSelect');
-    const smBusinessAmountGroup = document.getElementById('smBusinessAmountGroup');
-    const smExpenseBusinessAmountInput = document.getElementById('smExpenseBusinessAmountInput');
     const smPreviewBox = document.getElementById('smPreviewBox');
+    const smErrorBanner = document.getElementById('smErrorBanner');
+    const smPinnedBadge = document.getElementById('smPinnedEmployeeBadge');
+
+    function setSettlementModalError(msg = '') {
+        if (!smErrorBanner) return;
+        if (!msg) {
+            smErrorBanner.style.display = 'none';
+            smErrorBanner.textContent = '';
+        } else {
+            smErrorBanner.style.display = 'block';
+            smErrorBanner.textContent = msg;
+        }
+    }
 
     function refreshSettlementModalState(prefillAmount = false) {
         if (!smKindSelect) return;
+        const targetId = pinnedModalMemberId || selectedPaymentMemberId;
         const kind = smKindSelect.value;
         const isPayment = kind === 'wagePayment' || kind === 'expensePayment' || kind === 'loanPayment';
-        const isExpense = kind === 'expense';
         if (smTargetItemGroup) smTargetItemGroup.style.display = isPayment ? 'block' : 'none';
-        if (smExpenseFields) smExpenseFields.style.display = isExpense ? 'block' : 'none';
-        const payer = smExpensePayerSelect ? smExpensePayerSelect.value : 'member';
-        if (smBusinessAmountGroup) smBusinessAmountGroup.style.display = (isExpense && payer === 'mixed') ? 'block' : 'none';
 
         if (isPayment && smTargetItemSelect) {
             const cat = kind === 'wagePayment' ? 'wage' : (kind === 'expensePayment' ? 'expense' : 'loan');
-            const openItems = computeOpenSettlementItems(selectedPaymentMemberId, cat, trackerTasks, trackerMembers, memberTransactions);
+            const openItems = computeOpenSettlementItems(targetId, cat, trackerTasks, trackerMembers, memberTransactions);
             smTargetItemSelect.innerHTML = '<option value="">Oldest open items first (Auto)</option>';
             openItems.forEach(it => {
                 smTargetItemSelect.innerHTML += `<option value="${escapeHtml(it.itemId)}">${escapeHtml(it.dateLabel || it.workDate)} — ${escapeHtml(it.description)} (${formatRupeesFromPaise(it.remainingPaise)} due)</option>`;
             });
         }
-        if (isExpense) {
-            populateMemberTaskDropdown(document.getElementById('smExpenseTaskSelect'), selectedPaymentMemberId);
-        }
         if (prefillAmount && smAmountInput) {
-            if (isPayment) {
-                const availPaise = getMemberAvailableDuePaise(selectedPaymentMemberId, kind);
-                smAmountInput.value = availPaise > 0 ? (availPaise / 100).toFixed(2) : '';
-            } else {
-                smAmountInput.value = '';
-            }
+            const availPaise = getMemberAvailableDuePaise(targetId, kind);
+            smAmountInput.value = availPaise > 0 ? (availPaise / 100).toFixed(2) : '';
         }
         if (smPreviewBox && smAmountInput) {
             const amtPaise = rupeesToPaise(smAmountInput.value);
-            const bizPaise = rupeesToPaise(smExpenseBusinessAmountInput ? smExpenseBusinessAmountInput.value : 0);
             smPreviewBox.innerHTML = buildSettlementPreviewText({
-                memberId: selectedPaymentMemberId,
+                memberId: targetId,
                 kind,
                 amountPaise: amtPaise,
-                payer,
-                businessPaidPaise: bizPaise,
                 targetItemId: smTargetItemSelect ? smTargetItemSelect.value : ''
             });
         }
@@ -3229,24 +4426,28 @@ document.addEventListener('DOMContentLoaded', () => {
 
     function openSettlementModal(defaultKind = 'wagePayment') {
         if (!window.isSuperAdmin) {
-            showToast('Permission Denied', 'Only Super Admins can record transactions.', 'danger');
+            showToast('Permission Denied', 'Only Super Admins can record payments.', 'danger');
             return;
         }
         if (!selectedPaymentMemberId) {
-            showToast('Select Member', 'Please select a team member first.', 'danger');
+            showToast('Select Employee', 'Please select an employee first.', 'danger');
             return;
         }
         if (!settlementModal) return;
+
+        // Pin currently selected employee ID so chip switches during submit cannot retarget the ledger
+        pinnedModalMemberId = selectedPaymentMemberId;
         draftSettlementModalTxId = generateDraftTransactionId();
-        const titleMap = {
-            wagePayment: 'Record Payment',
-            expensePayment: 'Record Payment',
-            loanPayment: 'Record Payment',
-            expense: 'Log Expense',
-            loan: 'Record Member Loan'
-        };
+        setSettlementModalError('');
+
+        const emp = trackerMembers.find(m => m.id === pinnedModalMemberId);
+        if (smPinnedBadge) {
+            const label = emp ? formatMemberOptionLabel(emp, trackerMembers) : pinnedModalMemberId;
+            smPinnedBadge.textContent = `Employee: ${label} · ID: ${pinnedModalMemberId}`;
+        }
+
         const titleEl = document.getElementById('settlementModalTitle');
-        if (titleEl) titleEl.textContent = titleMap[defaultKind] || 'Record Transaction';
+        if (titleEl) titleEl.textContent = 'Record payment';
         if (smKindSelect) smKindSelect.value = defaultKind;
         const smDate = document.getElementById('smDateInput');
         if (smDate) {
@@ -3255,7 +4456,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         const smNote = document.getElementById('smNoteInput');
         if (smNote) smNote.value = '';
-        if (smExpenseBusinessAmountInput) smExpenseBusinessAmountInput.value = '';
         refreshSettlementModalState(true);
         settlementModal.style.display = 'flex';
         setTimeout(() => {
@@ -3267,71 +4467,100 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     document.getElementById('mpOpenPayModalBtn')?.addEventListener('click', () => openSettlementModal('wagePayment'));
-    document.getElementById('mpOpenExpenseModalBtn')?.addEventListener('click', () => openSettlementModal('expense'));
-    document.getElementById('mpOpenLoanModalBtn')?.addEventListener('click', () => openSettlementModal('loan'));
-    document.getElementById('closeSettlementModalBtn')?.addEventListener('click', () => { if (settlementModal) settlementModal.style.display = 'none'; });
-    document.getElementById('smCancelBtn')?.addEventListener('click', () => { if (settlementModal) settlementModal.style.display = 'none'; });
+    const closeSettlementBtn = document.getElementById('closeSettlementModalBtn');
+    const closeSettlementModal = () => {
+        if (settlementModal) settlementModal.style.display = 'none';
+        setSettlementModalError('');
+    };
+    closeSettlementBtn?.addEventListener('click', closeSettlementModal);
+    closeSettlementBtn?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            closeSettlementModal();
+        }
+    });
+    document.getElementById('smCancelBtn')?.addEventListener('click', closeSettlementModal);
+    window.addEventListener('click', (e) => {
+        if (settlementModal && e.target === settlementModal) closeSettlementModal();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && settlementModal && settlementModal.style.display === 'flex') {
+            closeSettlementModal();
+        }
+    });
 
-    smKindSelect?.addEventListener('change', () => refreshSettlementModalState(true));
-    smExpensePayerSelect?.addEventListener('change', () => refreshSettlementModalState(false));
+    smKindSelect?.addEventListener('change', () => {
+        setSettlementModalError('');
+        refreshSettlementModalState(true);
+    });
     smTargetItemSelect?.addEventListener('change', () => {
+        const targetId = pinnedModalMemberId || selectedPaymentMemberId;
         if (smTargetItemSelect.value && smAmountInput && smKindSelect) {
             const cat = smKindSelect.value === 'wagePayment' ? 'wage' : (smKindSelect.value === 'expensePayment' ? 'expense' : 'loan');
-            const items = computeOpenSettlementItems(selectedPaymentMemberId, cat, trackerTasks, trackerMembers, memberTransactions);
+            const items = computeOpenSettlementItems(targetId, cat, trackerTasks, trackerMembers, memberTransactions);
             const chosen = items.find(i => i.itemId === smTargetItemSelect.value);
             if (chosen) smAmountInput.value = (chosen.remainingPaise / 100).toFixed(2);
         }
         refreshSettlementModalState(false);
     });
-    smAmountInput?.addEventListener('input', () => refreshSettlementModalState(false));
-    smExpenseBusinessAmountInput?.addEventListener('input', () => refreshSettlementModalState(false));
+    smAmountInput?.addEventListener('input', () => {
+        setSettlementModalError('');
+        refreshSettlementModalState(false);
+    });
 
     let isSavingSettlementModal = false;
     settlementModalForm?.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (!window.isSuperAdmin || isSavingSettlementModal) return;
         const submitBtn = document.getElementById('smSubmitBtn');
-        const origText = submitBtn ? submitBtn.textContent : 'Save';
+        const origText = submitBtn ? submitBtn.textContent : 'Save payment';
         isSavingSettlementModal = true;
+        setSettlementModalError('');
         if (submitBtn) {
             submitBtn.disabled = true;
             submitBtn.textContent = 'Saving...';
         }
         try {
+            const targetId = pinnedModalMemberId || selectedPaymentMemberId;
             const kind = smKindSelect.value;
             const amountPaise = rupeesToPaise(smAmountInput.value);
             const date = document.getElementById('smDateInput').value;
             const method = document.getElementById('smMethodSelect').value;
             const note = document.getElementById('smNoteInput').value.trim();
-            const category = document.getElementById('smExpenseCategorySelect')?.value || 'other';
-            const payer = smExpensePayerSelect ? smExpensePayerSelect.value : 'member';
-            const businessPaidPaise = rupeesToPaise(smExpenseBusinessAmountInput?.value);
-            const taskId = document.getElementById('smExpenseTaskSelect')?.value || '';
             const targetItemId = smTargetItemSelect ? smTargetItemSelect.value : '';
 
             if (!draftSettlementModalTxId) draftSettlementModalTxId = generateDraftTransactionId();
             const result = await recordMemberTransaction({
-                memberId: selectedPaymentMemberId,
+                memberId: targetId,
                 kind,
                 amountPaise,
                 date,
                 method,
                 note,
                 draftId: draftSettlementModalTxId,
-                category,
-                payer,
-                businessPaidPaise,
-                taskId,
                 targetItemId
             });
             if (result.status === 'created') {
                 draftSettlementModalTxId = generateDraftTransactionId();
+                if (result.totals) memberPaymentTotalsById[targetId] = result.totals;
+                if (result.receipt && !memberTransactions.some(t => t.id === result.id)) {
+                    memberTransactions.unshift(result.receipt);
+                }
                 if (settlementModal) settlementModal.style.display = 'none';
-                showToast('Saved', `${(mpKindMeta[kind] || {}).label || kind} recorded (${formatRupeesFromPaise(amountPaise)}).`, 'success');
+                renderMemberPaymentsSection();
+                renderWagesTable();
+                showToast('Payment Recorded', `${(mpKindMeta[kind] || {}).label || kind} settled (${formatRupeesFromPaise(amountPaise)}).`, 'success');
+            } else if (result.status === 'duplicate') {
+                draftSettlementModalTxId = generateDraftTransactionId();
+                if (settlementModal) settlementModal.style.display = 'none';
+                renderMemberPaymentsSection();
+                showToast('Already Recorded', 'This receipt was already saved (duplicate retry prevented).', 'info');
             }
         } catch (err) {
+            // Keep amount and reference in the form when saving fails
             console.error('Settlement modal error:', err);
-            showToast('Rejected', err.message || 'Could not save transaction.', 'danger');
+            setSettlementModalError(err.message || 'Could not save payment.');
+            showToast('Rejected', err.message || 'Could not save payment.', 'danger');
         } finally {
             isSavingSettlementModal = false;
             if (submitBtn) {
@@ -3341,13 +4570,160 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // Member Payments event listeners
+    // Inline Card Balance Pencil Edit Delegation
+    document.getElementById('mpSettlementTabPanel')?.addEventListener('click', async (e) => {
+        const editBtn = e.target.closest('.js-inline-edit-btn');
+        if (editBtn) {
+            if (!window.isSuperAdmin || !selectedPaymentMemberId) return;
+            const cat = editBtn.dataset.editCategory;
+            closeAllInlineBalanceEditors();
+            const bal = computeMemberBalancesPaise(selectedPaymentMemberId, trackerTasks, trackerMembers, memberPaymentTotalsById);
+            const curPaise = cat === 'wage' ? bal.wagesDuePaise : (cat === 'expense' ? bal.expensesDuePaise : bal.loansDuePaise);
+            const wrapId = cat === 'wage' ? 'mpEditWagesWrap' : (cat === 'expense' ? 'mpEditExpensesWrap' : 'mpEditLoansWrap');
+            const inputId = cat === 'wage' ? 'mpEditWagesInput' : (cat === 'expense' ? 'mpEditExpensesInput' : 'mpEditLoansInput');
+            const noteId = cat === 'wage' ? 'mpEditWagesNote' : (cat === 'expense' ? 'mpEditExpensesNote' : 'mpEditLoansNote');
+            const wrap = document.getElementById(wrapId);
+            const input = document.getElementById(inputId);
+            const note = document.getElementById(noteId);
+            if (input) input.value = (Math.max(0, curPaise) / 100).toFixed(2);
+            if (note) note.value = '';
+            if (wrap) wrap.style.display = 'grid';
+            setTimeout(() => { input?.focus(); input?.select(); }, 20);
+            return;
+        }
+
+        const cancelBtn = e.target.closest('.js-inline-cancel-btn');
+        if (cancelBtn) {
+            closeAllInlineBalanceEditors();
+            return;
+        }
+
+        const saveBtn = e.target.closest('.js-inline-save-btn');
+        if (saveBtn) {
+            if (!window.isSuperAdmin || !selectedPaymentMemberId) return;
+            const cat = saveBtn.dataset.editCategory;
+            const inputId = cat === 'wage' ? 'mpEditWagesInput' : (cat === 'expense' ? 'mpEditExpensesInput' : 'mpEditLoansInput');
+            const noteId = cat === 'wage' ? 'mpEditWagesNote' : (cat === 'expense' ? 'mpEditExpensesNote' : 'mpEditLoansNote');
+            const targetBalancePaise = rupeesToPaise(document.getElementById(inputId)?.value);
+            const note = (document.getElementById(noteId)?.value || '').trim();
+            saveBtn.disabled = true;
+            try {
+                const res = await recordMemberBalanceAdjustment({
+                    memberId: selectedPaymentMemberId,
+                    targetCategory: cat,
+                    targetBalancePaise,
+                    note
+                });
+                closeAllInlineBalanceEditors();
+                if (res.status === 'created') {
+                    if (res.totals) memberPaymentTotalsById[selectedPaymentMemberId] = res.totals;
+                    if (res.receipt && !memberTransactions.some(t => t.id === res.id)) {
+                        memberTransactions.unshift(res.receipt);
+                    }
+                    renderMemberPaymentsSection();
+                    renderWagesTable();
+                    showToast('Balance Updated', 'Adjustment event saved with before/after snapshot.', 'success');
+                }
+            } catch (err) {
+                showToast('Adjustment Failed', err.message || 'Could not adjust balance.', 'danger');
+            } finally {
+                saveBtn.disabled = false;
+            }
+        }
+    });
+
+    // Employee Settlement & Pay Run Sub-Tab Controls
+    function switchMemberPaymentsTab(tabName) {
+        activeMpTab = tabName === 'payrun' ? 'payrun' : 'settlement';
+        const setBtn = document.getElementById('mpTabSettlementBtn');
+        const payBtn = document.getElementById('mpTabPayRunBtn');
+        const setPanel = document.getElementById('mpSettlementTabPanel');
+        const payPanel = document.getElementById('mpPayRunTabPanel');
+
+        if (setBtn) {
+            setBtn.classList.toggle('active', activeMpTab === 'settlement');
+            setBtn.setAttribute('aria-selected', activeMpTab === 'settlement' ? 'true' : 'false');
+        }
+        if (payBtn) {
+            payBtn.classList.toggle('active', activeMpTab === 'payrun');
+            payBtn.setAttribute('aria-selected', activeMpTab === 'payrun' ? 'true' : 'false');
+        }
+        if (setPanel) setPanel.style.display = activeMpTab === 'settlement' ? 'block' : 'none';
+        if (payPanel) payPanel.style.display = activeMpTab === 'payrun' ? 'block' : 'none';
+        if (activeMpTab === 'payrun') renderPayRunPanel();
+    }
+
+    document.getElementById('mpTabSettlementBtn')?.addEventListener('click', () => switchMemberPaymentsTab('settlement'));
+    document.getElementById('mpTabPayRunBtn')?.addEventListener('click', () => switchMemberPaymentsTab('payrun'));
+    document.getElementById('mpPayRunSelectAll')?.addEventListener('change', (e) => {
+        if (!window.isSuperAdmin) return;
+        const checked = Boolean(e.target.checked);
+        trackerMembers.forEach(m => {
+            const bal = computeMemberBalancesPaise(m.id, trackerTasks, trackerMembers, memberPaymentTotalsById);
+            const hasPayable = (Math.max(0, bal.wagesDuePaise) + Math.max(0, bal.expensesDuePaise)) > 0;
+            const entry = payRunState.entries && payRunState.entries[m.id];
+            if (hasPayable && !(entry && entry.status === 'confirmed')) {
+                payRunState.selectedIds[m.id] = checked;
+            }
+        });
+        savePayRunState();
+        renderPayRunPanel();
+    });
+    document.getElementById('mpPayRunRefreshBtn')?.addEventListener('click', () => {
+        const t = new Date();
+        payRunState = {
+            runId: `run_${Date.now().toString(36)}`,
+            active: false,
+            date: formatLocalIsoDate(t.getFullYear(), t.getMonth(), t.getDate()),
+            method: document.getElementById('mpPayRunMethodSelect')?.value || 'UPI',
+            refPrefix: document.getElementById('mpPayRunRefPrefixInput')?.value || '',
+            selectedIds: {},
+            entries: {}
+        };
+        savePayRunState();
+        renderPayRunPanel();
+        showToast('Pay Roll Refreshed', 'Reloaded live tracker wages and approved reimbursements.', 'info');
+    });
+    document.getElementById('mpNewPayRunBtn')?.addEventListener('click', () => {
+        if (!window.isSuperAdmin) return;
+        const t = new Date();
+        const queuedEntries = {};
+        let queuedCount = 0;
+        trackerMembers.forEach(m => {
+            const bal = computeMemberBalancesPaise(m.id, trackerTasks, trackerMembers, memberPaymentTotalsById);
+            const payable = Math.max(0, bal.wagesDuePaise) + Math.max(0, bal.expensesDuePaise);
+            const isChecked = payable > 0 && payRunState.selectedIds[m.id] !== false;
+            if (isChecked) {
+                queuedEntries[m.id] = { status: 'pending', receiptIds: [], errorMsg: '' };
+                queuedCount += 1;
+            }
+        });
+        if (queuedCount === 0) {
+            showToast('No Payable Employees Selected', 'Select at least one employee with wages or reimbursements due.', 'warning');
+            return;
+        }
+        payRunState = {
+            runId: `run_${Date.now().toString(36)}`,
+            active: true,
+            date: document.getElementById('mpPayRunDateInput')?.value || formatLocalIsoDate(t.getFullYear(), t.getMonth(), t.getDate()),
+            method: document.getElementById('mpPayRunMethodSelect')?.value || 'UPI',
+            refPrefix: document.getElementById('mpPayRunRefPrefixInput')?.value || '',
+            selectedIds: payRunState.selectedIds,
+            entries: queuedEntries
+        };
+        savePayRunState();
+        renderPayRunPanel();
+        showToast('Pay Roll Batch Ready', `Approved ${queuedCount} employee(s) for transfer confirmation. Confirm each row after bank transfer.`, 'info');
+    });
+
+    // Member Payments filter & hidden select listeners
     const memberPaymentMemberSelect = document.getElementById('memberPaymentMemberSelect');
     if (memberPaymentMemberSelect) {
         memberPaymentMemberSelect.addEventListener('change', (e) => {
             selectedPaymentMemberId = e.target.value;
             mpHistoryLimit = 15;
-            draftMemberTransactionId = generateDraftTransactionId();
+            draftSettlementModalTxId = generateDraftTransactionId();
+            closeAllInlineBalanceEditors();
             renderMemberPaymentsSection();
         });
     }
@@ -3364,89 +4740,16 @@ document.addEventListener('DOMContentLoaded', () => {
         mpHistoryLimit += 15;
         renderMemberPaymentsSection();
     });
-
-    document.getElementById('mpKindSelect')?.addEventListener('change', updateInlineFormPreview);
-    document.getElementById('mpExpensePayerSelect')?.addEventListener('change', updateInlineFormPreview);
-    document.getElementById('mpAmountInput')?.addEventListener('input', updateInlineFormPreview);
-    document.getElementById('mpExpenseBusinessAmountInput')?.addEventListener('input', updateInlineFormPreview);
-
-    const mpDateInput = document.getElementById('mpDateInput');
-    if (mpDateInput && !mpDateInput.value) {
-        const today = new Date();
-        mpDateInput.value = formatLocalIsoDate(today.getFullYear(), today.getMonth(), today.getDate());
-    }
-    draftMemberTransactionId = generateDraftTransactionId();
-
-    const memberPaymentForm = document.getElementById('memberPaymentForm');
-    let isSavingMemberPayment = false;
-    if (memberPaymentForm) {
-        memberPaymentForm.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            if (!window.isSuperAdmin) {
-                showToast('Permission Denied', 'Only Super Admins can record member transactions.', 'danger');
-                return;
-            }
-            if (isSavingMemberPayment) return;
-
-            const submitBtn = document.getElementById('mpSubmitBtn');
-            const origText = submitBtn ? submitBtn.textContent : 'Save Transaction';
-            isSavingMemberPayment = true;
-            if (submitBtn) {
-                submitBtn.disabled = true;
-                submitBtn.textContent = 'Saving...';
-            }
-
-            try {
-                const memberId = selectedPaymentMemberId || (memberPaymentMemberSelect ? memberPaymentMemberSelect.value : '');
-                const kind = document.getElementById('mpKindSelect').value;
-                const amountPaise = rupeesToPaise(document.getElementById('mpAmountInput').value);
-                const date = document.getElementById('mpDateInput').value;
-                const method = document.getElementById('mpMethodSelect').value;
-                const note = document.getElementById('mpNoteInput').value.trim();
-                const category = document.getElementById('mpExpenseCategorySelect')?.value || 'other';
-                const payer = document.getElementById('mpExpensePayerSelect')?.value || 'member';
-                const businessPaidPaise = rupeesToPaise(document.getElementById('mpExpenseBusinessAmountInput')?.value);
-                const taskId = document.getElementById('mpExpenseTaskSelect')?.value || '';
-
-                if (!draftMemberTransactionId) {
-                    draftMemberTransactionId = generateDraftTransactionId();
-                }
-
-                const result = await recordMemberTransaction({
-                    memberId,
-                    kind,
-                    amountPaise,
-                    date,
-                    method,
-                    note,
-                    draftId: draftMemberTransactionId,
-                    category,
-                    payer,
-                    businessPaidPaise,
-                    taskId
-                });
-
-                if (result.status === 'created') {
-                    // Generate a fresh draft ID only after a successful commit
-                    draftMemberTransactionId = generateDraftTransactionId();
-                    document.getElementById('mpAmountInput').value = '';
-                    document.getElementById('mpNoteInput').value = '';
-                    if (document.getElementById('mpExpenseBusinessAmountInput')) document.getElementById('mpExpenseBusinessAmountInput').value = '';
-                    updateInlineFormPreview();
-                    showToast('Transaction Recorded', `${(mpKindMeta[kind] || {}).label || kind} saved (${formatRupeesFromPaise(amountPaise)}).`, 'success');
-                }
-            } catch (err) {
-                console.error('Member transaction error:', err);
-                showToast('Transaction Rejected', err.message || 'Failed to save transaction.', 'danger');
-            } finally {
-                isSavingMemberPayment = false;
-                if (submitBtn) {
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = origText;
-                }
-            }
-        });
-    }
+    document.getElementById('mpResetOfflineBtn')?.addEventListener('click', () => {
+        if (!window.isSuperAdmin || !db || !db.isOfflineSandbox) return;
+        if (!confirm('Reset offline test data back to default sample balances?')) return;
+        db.resetSeedData();
+        if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(PAYRUN_STORAGE_KEY);
+        payRunState = loadPayRunState();
+        selectedPaymentMemberId = 'EMP-001';
+        renderMemberPaymentsSection();
+        showToast('Offline Data Reset', 'Sample employees, tasks, and ₹5,000 / ₹120 / ₹1,000 test ledger restored.', 'info');
+    });
 
     // Expose pure helpers for verification/testing
     window.MemberPaymentsHelpers = {
@@ -3459,7 +4762,9 @@ document.addEventListener('DOMContentLoaded', () => {
         computeMemberAllTimeWageStats,
         computeMemberBalancesPaise,
         recordMemberTransaction,
-        reverseMemberTransaction
+        recordMemberBalanceAdjustment,
+        reverseMemberTransaction,
+        switchMemberPaymentsTab
     };
 
     // Modal Operations// Modals controllers
@@ -3512,6 +4817,8 @@ document.addEventListener('DOMContentLoaded', () => {
         
         trackerAddModal.style.display = 'flex';
     };
+
+    document.getElementById('wageCategory')?.addEventListener('change', () => window.toggleWageFields());
 
     window.toggleWageFields = function() {
         const cat = document.getElementById('wageCategory').value;
@@ -3818,7 +5125,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // 4. Header Logout Button fallback
     document.getElementById('headerLogoutBtn')?.addEventListener('click', () => {
-        localStorage.removeItem('currentUser');
+        clearSensitiveSessionKeys();
         checkAuth();
     });
 
@@ -3833,5 +5140,1296 @@ document.addEventListener('DOMContentLoaded', () => {
         const notifModal = document.getElementById('notifModal');
         if (notifModal) notifModal.style.display = 'flex';
     });
+
+    // =========================================================================
+    // 7. WORKSYNC SANDBOX: QR SCANNING, GEOFENCING, SHIFTS & CALENDAR
+    // Disconnected Local Sandbox Mode — NEVER reads or writes live Firestore.
+    // =========================================================================
+    const QR_SANDBOX_STORAGE_KEY = 'worksync_qr_sandbox_v1';
+    const WORKER_NAME_STORAGE_KEY = 'worksync_worker';
+    const WORKER_PIN_STORAGE_KEY = 'worksync_pin';
+    const GPS_FRESH_MAX_AGE_MS = 15000;
+    const SHIFT_COOLDOWN_MS = 5000;
+
+    // Register lightweight PWA service worker on HTTP(S) origins only
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location && /^https?:$/.test(window.location.protocol)) {
+        navigator.serviceWorker.register('../sw.js').catch(err => {
+            console.debug('Service worker registration skipped:', err);
+        });
+    }
+
+    /**
+     * Converts degrees to radians for spherical geometry calculations.
+     * @param {number} deg Angle in degrees.
+     * @returns {number} Angle in radians.
+     */
+    function toRadians(deg) {
+        return (Number(deg) * Math.PI) / 180;
+    }
+
+    /**
+     * Computes great-circle distance in meters between two WGS84 coordinates.
+     * @param {number} lat1 Latitude 1.
+     * @param {number} lng1 Longitude 1.
+     * @param {number} lat2 Latitude 2.
+     * @param {number} lng2 Longitude 2.
+     * @returns {number} Distance in meters.
+     */
+    function calculateHaversineMeters(lat1, lng1, lat2, lng2) {
+        const R = 6371000;
+        const dLat = toRadians(lat2 - lat1);
+        const dLng = toRadians(lng2 - lng1);
+        const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) *
+            Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+        return R * c;
+    }
+
+    /**
+     * Parses a physical QR label string using PROD_<ITEM> / DELIV_<ITEM> conventions.
+     * @param {string} rawText Decoded QR string.
+     * @returns {object} Parsed descriptor with validity, prefix, action, and itemSlug.
+     */
+    function parseQrCode(rawText) {
+        const cleaned = String(rawText || '').trim().toUpperCase();
+        const match = cleaned.match(/^(PROD|DELIV)_([A-Z0-9_]+)$/);
+        if (!match) {
+            return {
+                valid: false,
+                rawCode: cleaned,
+                reason: 'Invalid QR code. Expected PROD_<ITEM> or DELIV_<ITEM>.'
+            };
+        }
+        const prefix = match[1];
+        const itemSlug = match[2].toLowerCase();
+        return {
+            valid: true,
+            prefix,
+            action: prefix === 'PROD' ? 'PRODUCTION' : 'DELIVERY',
+            itemSlug,
+            rawCode: cleaned
+        };
+    }
+
+    /**
+     * Formats an internal slug like floor_cleaner into a readable title.
+     * @param {string} slug Normalized item key.
+     * @returns {string} Human-readable label.
+     */
+    function formatItemTitle(slug) {
+        return String(slug || '')
+            .split('_')
+            .filter(Boolean)
+            .map(part => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+            .join(' ');
+    }
+
+    /**
+     * Formats a Date or timestamp into local YYYY-MM-DD key without UTC drift.
+     * @param {Date|number} dateInput Date instance or epoch ms.
+     * @returns {string} YYYY-MM-DD string.
+     */
+    function getLocalDateKey(dateInput = Date.now()) {
+        const d = dateInput instanceof Date ? dateInput : new Date(dateInput);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    }
+
+    /**
+     * Checks whether a GPS fix is valid and captured within the freshness window.
+     * @param {object|null} coords GPS coordinate fix.
+     * @param {number} nowMs Current epoch ms.
+     * @param {number} maxAgeMs Maximum allowed fix age in ms.
+     * @returns {boolean} True if fresh and finite.
+     */
+    function isGpsFresh(coords, nowMs = Date.now(), maxAgeMs = GPS_FRESH_MAX_AGE_MS) {
+        if (!coords || !Number.isFinite(Number(coords.lat)) || !Number.isFinite(Number(coords.lng))) {
+            return false;
+        }
+        if (coords.simulated) return true;
+        const ts = Number(coords.timestamp || 0);
+        return ts > 0 && (nowMs - ts) <= maxAgeMs;
+    }
+
+    /**
+     * Validates a GPS coordinate against configured geofence zones for a specific action.
+     * Applies accuracy buffer: Math.max(0, distance - accuracy) <= radiusMeters.
+     * @param {'PRODUCTION'|'DELIVERY'} action Action implied by scanned QR prefix.
+     * @param {object} coords Current GPS fix ({ lat, lng, accuracy, timestamp }).
+     * @param {object} zonesMap Map of geofence zone objects.
+     * @returns {object} Validation result with allowed flag, matched zone, and metrics.
+     */
+    function validateGeofence(action, coords, zonesMap) {
+        if (!coords || !Number.isFinite(Number(coords.lat)) || !Number.isFinite(Number(coords.lng))) {
+            return { allowed: false, reason: 'GPS coordinates unavailable. Capture fresh location first.' };
+        }
+        if (!isGpsFresh(coords)) {
+            return { allowed: false, reason: 'GPS reading is older than 15 seconds. Refresh GPS to continue.' };
+        }
+
+        const allZones = Object.values(zonesMap || {});
+        const eligibleZones = allZones.filter(z => Array.isArray(z.allowedActions) && z.allowedActions.includes(action));
+
+        if (eligibleZones.length === 0) {
+            return {
+                allowed: false,
+                reason: `No geofence zone configured to allow ${action}. Ask a Super Admin to configure one.`
+            };
+        }
+
+        const acc = Math.max(0, Number(coords.accuracy) || 0);
+        const evaluations = eligibleZones.map(zone => {
+            const rawDist = calculateHaversineMeters(Number(coords.lat), Number(coords.lng), Number(zone.lat), Number(zone.lng));
+            const effectiveDist = Math.max(0, rawDist - acc);
+            const radius = Math.max(1, Number(zone.radiusMeters) || 50);
+            return {
+                zone,
+                rawDistanceMeters: rawDist,
+                effectiveDistanceMeters: effectiveDist,
+                accuracyMeters: acc,
+                within: effectiveDist <= radius
+            };
+        }).sort((a, b) => a.effectiveDistanceMeters - b.effectiveDistanceMeters);
+
+        const match = evaluations.find(e => e.within);
+        if (match) {
+            return {
+                allowed: true,
+                ...match,
+                reason: `Verified inside ${match.zone.label} (${Math.round(match.rawDistanceMeters)}m from center, +/-${Math.round(acc)}m GPS, limit ${match.zone.radiusMeters}m).`
+            };
+        }
+
+        const nearest = evaluations[0];
+        const mismatchedZones = allZones.filter(z => Array.isArray(z.allowedActions) && !z.allowedActions.includes(action));
+        const wrongActionHit = mismatchedZones.find(z => {
+            const d = calculateHaversineMeters(Number(coords.lat), Number(coords.lng), Number(z.lat), Number(z.lng));
+            return Math.max(0, d - acc) <= (Number(z.radiusMeters) || 50);
+        });
+
+        const wrongZoneHint = wrongActionHit
+            ? ` You appear to be inside "${wrongActionHit.label}", which does not permit ${action}.`
+            : '';
+
+        return {
+            allowed: false,
+            ...nearest,
+            reason: `Outside permitted ${action} zone (${Math.round(nearest.effectiveDistanceMeters)}m effective distance vs ${nearest.zone.radiusMeters}m radius of ${nearest.zone.label}).${wrongZoneHint}`
+        };
+    }
+
+    /**
+     * Returns a clean default sandbox dataset (strictly localStorage only).
+     * @returns {object} Initial disconnected sandbox store.
+     */
+    function createDefaultQrSandboxState() {
+        return {
+            inventory: {
+                dishwasher: 42,
+                floor_cleaner: 36,
+                bathroom_cleaner: 24,
+                phenyl: 30,
+                glass_cleaner: 18,
+                handwash: 25
+            },
+            geofences: {
+                production: {
+                    id: 'production',
+                    label: 'Production Table Zone',
+                    lat: 19.076000,
+                    lng: 72.877700,
+                    radiusMeters: 50,
+                    allowedActions: ['PRODUCTION'],
+                    updatedAt: Date.now()
+                },
+                warehouse_delivery: {
+                    id: 'warehouse_delivery',
+                    label: 'Dispatch Exit Gate',
+                    lat: 19.076550,
+                    lng: 72.878150,
+                    radiusMeters: 40,
+                    allowedActions: ['DELIVERY'],
+                    updatedAt: Date.now()
+                }
+            },
+            production_tasks: [],
+            logs: []
+        };
+    }
+
+    /**
+     * Loads the sandbox store from localStorage, falling back cleanly on parse issues.
+     * @returns {object} Persisted or seeded sandbox store.
+     */
+    function loadQrSandboxState() {
+        try {
+            const raw = localStorage.getItem(QR_SANDBOX_STORAGE_KEY);
+            if (!raw) {
+                const seeded = createDefaultQrSandboxState();
+                localStorage.setItem(QR_SANDBOX_STORAGE_KEY, JSON.stringify(seeded));
+                return seeded;
+            }
+            const parsed = JSON.parse(raw);
+            if (!parsed || typeof parsed !== 'object') return createDefaultQrSandboxState();
+            return {
+                inventory: parsed.inventory || createDefaultQrSandboxState().inventory,
+                geofences: (parsed.geofences && Object.keys(parsed.geofences).length > 0)
+                    ? parsed.geofences
+                    : createDefaultQrSandboxState().geofences,
+                production_tasks: Array.isArray(parsed.production_tasks) ? parsed.production_tasks : [],
+                logs: Array.isArray(parsed.logs) ? parsed.logs : []
+            };
+        } catch (e) {
+            return createDefaultQrSandboxState();
+        }
+    }
+
+    let sandboxState = loadQrSandboxState();
+    let latestGpsFix = null;
+    let html5QrInstance = null;
+    let isCameraRunning = false;
+    let isScannerProcessingFrame = false;
+    let pendingScanState = null; // { parsed, coords, geoResult }
+    let calViewYear = new Date().getFullYear();
+    let calViewMonth = new Date().getMonth();
+    let calSelectedDateKey = getLocalDateKey();
+
+    // Preserve a detached reference ONLY for a verified real Super Admin previewing lower roles
+    let detachedGeofenceCard = null;
+    const geofenceCardEl = document.getElementById('geofenceSetupCard');
+    const geofenceAnchorParent = geofenceCardEl ? geofenceCardEl.parentNode : null;
+    let geofencePlaceholderComment = null;
+    if (geofenceCardEl && geofenceAnchorParent) {
+        geofencePlaceholderComment = document.createComment('geofence-setup-anchor');
+        geofenceAnchorParent.insertBefore(geofencePlaceholderComment, geofenceCardEl);
+        // Hide until auth resolves so non-Super Admins never see a brief flash
+        geofenceCardEl.style.display = 'none';
+    }
+
+    function saveQrSandboxState() {
+        localStorage.setItem(QR_SANDBOX_STORAGE_KEY, JSON.stringify(sandboxState));
+    }
+
+    /**
+     * Enforces Super Admin DOM visibility and removal for #geofenceSetupCard and preview controls.
+     */
+    window.syncQrGeofenceRoleAccess = function syncQrGeofenceRoleAccess() {
+        const previewWrap = document.getElementById('sandboxRolePreviewWrap');
+        const previewSelect = document.getElementById('sandboxRolePreviewSelect');
+
+        if (!window.realIsSuperAdmin) {
+            detachedGeofenceCard = null;
+            document.getElementById('geofenceSetupCard')?.remove();
+            if (previewWrap) previewWrap.remove();
+            return;
+        }
+
+        if (previewWrap) previewWrap.style.display = 'flex';
+        if (previewSelect) {
+            previewSelect.value = localStorage.getItem('worksync_sandbox_role_preview') || 'actual';
+        }
+
+        const currentCard = document.getElementById('geofenceSetupCard');
+        if (!window.isSuperAdmin) {
+            if (currentCard) {
+                detachedGeofenceCard = currentCard;
+                currentCard.remove();
+            }
+            return;
+        }
+
+        if (!currentCard && detachedGeofenceCard && geofencePlaceholderComment && geofencePlaceholderComment.parentNode) {
+            geofencePlaceholderComment.parentNode.insertBefore(detachedGeofenceCard, geofencePlaceholderComment.nextSibling);
+        }
+
+        const activeCard = document.getElementById('geofenceSetupCard');
+        if (activeCard) {
+            activeCard.style.display = 'block';
+            renderGeofenceZoneSelector();
+        }
+    };
+
+    function formatClockTime(ms) {
+        if (!ms) return '--:--';
+        return new Date(ms).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function getSavedWorkerIdentity() {
+        return {
+            name: (localStorage.getItem(WORKER_NAME_STORAGE_KEY) || '').trim(),
+            pin: (localStorage.getItem(WORKER_PIN_STORAGE_KEY) || '').trim()
+        };
+    }
+
+    function loadWorkerIdentityInputs() {
+        const nameInput = document.getElementById('qrWorkerNameInput');
+        const pinInput = document.getElementById('qrWorkerPinInput');
+        const saved = getSavedWorkerIdentity();
+        if (nameInput && !nameInput.value) {
+            nameInput.value = saved.name || '';
+        }
+        if (pinInput && !pinInput.value) {
+            pinInput.value = saved.pin || '';
+        }
+    }
+
+    function updateGpsStatusBadge() {
+        const badge = document.getElementById('qrGpsStatusBadge');
+        if (!badge) return;
+        if (!latestGpsFix) {
+            badge.className = 'qr-gps-badge stale';
+            badge.textContent = 'GPS: Not Captured';
+            return;
+        }
+        if (latestGpsFix.simulated) {
+            badge.className = 'qr-gps-badge fresh';
+            badge.textContent = `GPS: Sandbox Preset (+/-${Math.round(latestGpsFix.accuracy)}m)`;
+            return;
+        }
+        const ageSec = Math.max(0, Math.floor((Date.now() - latestGpsFix.timestamp) / 1000));
+        const fresh = ageSec <= (GPS_FRESH_MAX_AGE_MS / 1000);
+        badge.className = `qr-gps-badge ${fresh ? 'fresh' : 'stale'}`;
+        badge.textContent = fresh
+            ? `GPS: Live +/-${Math.round(latestGpsFix.accuracy)}m (${ageSec}s ago)`
+            : `GPS: Stale (${ageSec}s) - Refresh`;
+    }
+
+    function requestFreshLiveGps() {
+        return new Promise((resolve, reject) => {
+            if (!navigator.geolocation) {
+                reject(new Error('Geolocation API is not supported on this device/browser.'));
+                return;
+            }
+            const badge = document.getElementById('qrGpsStatusBadge');
+            if (badge) badge.textContent = 'GPS: Acquiring high-accuracy fix...';
+            navigator.geolocation.getCurrentPosition(
+                pos => {
+                    latestGpsFix = {
+                        lat: Number(pos.coords.latitude),
+                        lng: Number(pos.coords.longitude),
+                        accuracy: Number(pos.coords.accuracy) || 15,
+                        timestamp: Date.now(),
+                        simulated: false
+                    };
+                    updateGpsStatusBadge();
+                    resolve(latestGpsFix);
+                },
+                err => {
+                    updateGpsStatusBadge();
+                    reject(new Error(err.message || 'Unable to acquire GPS fix.'));
+                },
+                { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+            );
+        });
+    }
+
+    async function startCameraScanner() {
+        const readerEl = document.getElementById('qrReaderMount');
+        const statusDot = document.getElementById('scanStatusDot');
+        const hintEl = document.getElementById('qrCameraHint');
+        if (!readerEl) return;
+
+        if (isCameraRunning) return;
+        if (typeof Html5Qrcode === 'undefined') {
+            if (hintEl) hintEl.textContent = 'Camera library unavailable offline. Use Sandbox Simulator below.';
+            return;
+        }
+
+        try {
+            // Pair live camera startup with a fresh GPS capture attempt
+            requestFreshLiveGps().catch(() => {});
+
+            html5QrInstance = html5QrInstance || new Html5Qrcode('qrReaderMount');
+            isCameraRunning = true;
+            isScannerProcessingFrame = false;
+            if (statusDot) statusDot.classList.add('active');
+            if (hintEl) hintEl.textContent = 'Live rear camera active. Point at green PROD_ or blue DELIV_ label.';
+
+            await html5QrInstance.start(
+                { facingMode: 'environment' },
+                { fps: 10, qrbox: { width: 220, height: 220 } },
+                async decodedText => {
+                    if (isScannerProcessingFrame) return;
+                    isScannerProcessingFrame = true;
+                    try {
+                        let coords = latestGpsFix;
+                        if (!isGpsFresh(coords) || (coords && coords.simulated)) {
+                            try {
+                                coords = await requestFreshLiveGps();
+                            } catch (gpsErr) {
+                                showToast('GPS Required', gpsErr.message, 'danger');
+                                await stopCameraScanner(false);
+                                return;
+                            }
+                        }
+                        await handleDecodedQrScan(decodedText, coords);
+                        await stopCameraScanner(false);
+                    } finally {
+                        isScannerProcessingFrame = false;
+                    }
+                },
+                () => {}
+            );
+        } catch (err) {
+            isCameraRunning = false;
+            if (statusDot) statusDot.classList.remove('active');
+            if (hintEl) {
+                hintEl.textContent = 'Camera permission denied or no rear camera available. Use Sandbox Simulator below.';
+            }
+        }
+    }
+
+    async function stopCameraScanner(closeDrawer = false) {
+        const statusDot = document.getElementById('scanStatusDot');
+        const drawer = document.getElementById('adminScannerDrawer');
+        if (statusDot) statusDot.classList.remove('active');
+
+        if (html5QrInstance && isCameraRunning) {
+            try {
+                await html5QrInstance.stop();
+                await html5QrInstance.clear();
+            } catch (err) {
+                console.debug('Camera stop cleanup:', err);
+            }
+        }
+        isCameraRunning = false;
+        isScannerProcessingFrame = false;
+        if (closeDrawer && drawer) {
+            drawer.style.display = 'none';
+        }
+    }
+
+    function findActiveShiftForWorkerItem(workerName, itemSlug) {
+        const targetWorker = String(workerName || '').trim().toLowerCase();
+        return sandboxState.production_tasks.find(t =>
+            t.status === 'IN_PROGRESS' &&
+            String(t.employeeName || '').trim().toLowerCase() === targetWorker &&
+            t.item === itemSlug
+        ) || null;
+    }
+
+    function startProductionShift(workerName, parsedQr, coords) {
+        const now = Date.now();
+        const shift = {
+            id: `shift_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            employeeName: workerName,
+            item: parsedQr.itemSlug,
+            qrCode: parsedQr.rawCode,
+            status: 'IN_PROGRESS',
+            entryTime: now,
+            exitTime: null,
+            durationMinutes: 0,
+            date: getLocalDateKey(now),
+            coords: { lat: coords.lat, lng: coords.lng, accuracy: coords.accuracy }
+        };
+        sandboxState.production_tasks.unshift(shift);
+        saveQrSandboxState();
+        renderQrTrackerPanels();
+        return shift;
+    }
+
+    function completeProductionShift(shiftId, nowMs = Date.now()) {
+        const idx = sandboxState.production_tasks.findIndex(t => t.id === shiftId);
+        if (idx === -1) return null;
+        const shift = sandboxState.production_tasks[idx];
+        const durationMinutes = Math.max(1, Math.round((nowMs - Number(shift.entryTime || nowMs)) / 60000));
+        sandboxState.production_tasks[idx] = {
+            ...shift,
+            status: 'COMPLETED',
+            exitTime: nowMs,
+            durationMinutes
+        };
+        saveQrSandboxState();
+        renderQrTrackerPanels();
+        return sandboxState.production_tasks[idx];
+    }
+
+    /**
+     * Commits a verified QR quantity change in the local disconnected sandbox.
+     * @param {object} scanPayload Pending scan descriptor ({ parsed, coords }).
+     * @param {number} quantity Positive integer count.
+     * @param {string} workerName Verified worker display name.
+     * @returns {object} Result with before/after stock and log entry.
+     */
+    function commitSandboxStockAction(scanPayload, quantity, workerName) {
+        const qty = parseInt(quantity, 10);
+        if (!Number.isInteger(qty) || qty <= 0) {
+            throw new Error('Quantity must be a positive whole number.');
+        }
+        if (!workerName || !String(workerName).trim()) {
+            throw new Error('Worker name is required.');
+        }
+        const { parsed, coords } = scanPayload;
+        if (!parsed || !parsed.valid) {
+            throw new Error('Invalid or missing QR scan payload.');
+        }
+        const currentQty = Number(sandboxState.inventory[parsed.itemSlug] || 0);
+        const nextQty = parsed.action === 'PRODUCTION' ? currentQty + qty : currentQty - qty;
+        sandboxState.inventory[parsed.itemSlug] = nextQty;
+
+        const now = Date.now();
+        const logEntry = {
+            id: `qrlog_${now}_${Math.random().toString(36).slice(2, 7)}`,
+            date: getLocalDateKey(now),
+            timestamp: now,
+            action: parsed.action,
+            item: parsed.itemSlug,
+            qrCode: parsed.rawCode,
+            quantity: qty,
+            worker: String(workerName).trim(),
+            coords: { lat: coords.lat, lng: coords.lng, accuracy: coords.accuracy }
+        };
+        sandboxState.logs.unshift(logEntry);
+        saveQrSandboxState();
+        renderSandboxStockStrip();
+        renderQrTrackerPanels();
+        return { previousQty: currentQty, newQty: nextQty, logEntry };
+    }
+
+    function updateShiftPanelUI(workerName, parsedQr) {
+        const shiftBox = document.getElementById('qrShiftControlBox');
+        const statusText = document.getElementById('qrShiftStatusText');
+        const startBtn = document.getElementById('qrStartShiftBtn');
+        const endBtn = document.getElementById('qrEndShiftBtn');
+        if (!shiftBox || !statusText || !startBtn || !endBtn) return;
+
+        if (parsedQr.action !== 'PRODUCTION') {
+            shiftBox.style.display = 'none';
+            return;
+        }
+
+        shiftBox.style.display = 'block';
+        const activeShift = findActiveShiftForWorkerItem(workerName, parsedQr.itemSlug);
+        if (activeShift) {
+            const elapsedMin = Math.max(0, Math.round((Date.now() - activeShift.entryTime) / 60000));
+            statusText.innerHTML = `<span class="qr-active-worker-pill">ACTIVE SHIFT</span> ${escapeHtml(workerName)} · ${escapeHtml(formatItemTitle(parsedQr.itemSlug))} · started ${formatClockTime(activeShift.entryTime)} (${elapsedMin}m)`;
+            startBtn.style.display = 'none';
+            endBtn.style.display = 'inline-flex';
+            endBtn.dataset.shiftId = activeShift.id;
+        } else {
+            statusText.textContent = `No open shift for ${formatItemTitle(parsedQr.itemSlug)}.`;
+            startBtn.style.display = 'inline-flex';
+            endBtn.style.display = 'none';
+        }
+    }
+
+    /**
+     * Handles any decoded QR payload (live camera or desktop sandbox simulator).
+     * Enforces worker identity, QR naming format, fresh GPS, geofence action rules, and shift lifecycle.
+     * @param {string} rawText Decoded QR string.
+     * @param {object} coords GPS coordinate fix.
+     */
+    async function handleDecodedQrScan(rawText, coords) {
+        const emptyState = document.getElementById('qrEmptyScanState');
+        const detectedPanel = document.getElementById('qrDetectedPanel');
+        const badgeEl = document.getElementById('qrDetectedActionBadge');
+        const itemLabelEl = document.getElementById('qrDetectedItemLabel');
+        const geoMsgEl = document.getElementById('qrGeofenceResultMsg');
+        const qtyForm = document.getElementById('qrQuantityForm');
+        const qtySubmitBtn = document.getElementById('qrQtySubmitBtn');
+
+        const worker = getSavedWorkerIdentity();
+        if (!worker.name) {
+            showToast('Worker Required', 'Save Worker Name & 4-digit PIN before scanning.', 'warning');
+            document.getElementById('qrWorkerNameInput')?.focus();
+            return;
+        }
+
+        const parsed = parseQrCode(rawText);
+        if (emptyState) emptyState.style.display = 'none';
+        if (detectedPanel) detectedPanel.style.display = 'block';
+
+        if (!parsed.valid) {
+            pendingScanState = null;
+            if (badgeEl) {
+                badgeEl.className = 'qr-action-badge';
+                badgeEl.textContent = 'INVALID QR';
+            }
+            if (itemLabelEl) itemLabelEl.textContent = rawText || 'Unknown code';
+            if (geoMsgEl) {
+                geoMsgEl.style.borderColor = '#ef4444';
+                geoMsgEl.style.color = '#fca5a5';
+                geoMsgEl.textContent = parsed.reason;
+            }
+            if (qtyForm) qtyForm.style.display = 'none';
+            showToast('Invalid QR Code', parsed.reason, 'danger');
+            return;
+        }
+
+        const geoResult = validateGeofence(parsed.action, coords, sandboxState.geofences);
+        if (badgeEl) {
+            badgeEl.className = `qr-action-badge ${parsed.action === 'PRODUCTION' ? 'prod' : 'deliv'}`;
+            badgeEl.textContent = parsed.action;
+        }
+        if (itemLabelEl) {
+            itemLabelEl.textContent = `${formatItemTitle(parsed.itemSlug)} (${parsed.rawCode})`;
+        }
+
+        if (!geoResult.allowed) {
+            pendingScanState = null;
+            if (geoMsgEl) {
+                geoMsgEl.style.borderColor = '#ef4444';
+                geoMsgEl.style.color = '#fca5a5';
+                geoMsgEl.textContent = geoResult.reason;
+            }
+            if (qtyForm) qtyForm.style.display = 'none';
+            document.getElementById('qrShiftControlBox')?.style && (document.getElementById('qrShiftControlBox').style.display = 'none');
+            showToast('Geofence Blocked', geoResult.reason, 'danger');
+            return;
+        }
+
+        pendingScanState = { parsed, coords, geoResult };
+        if (geoMsgEl) {
+            geoMsgEl.style.borderColor = 'rgba(34, 197, 94, 0.45)';
+            geoMsgEl.style.color = '#86efac';
+            geoMsgEl.textContent = geoResult.reason;
+        }
+
+        // Shift Check-In / Check-Out workflow for PRODUCTION scans
+        if (parsed.action === 'PRODUCTION') {
+            const existingShift = findActiveShiftForWorkerItem(worker.name, parsed.itemSlug);
+            if (!existingShift) {
+                startProductionShift(worker.name, parsed, coords);
+                showToast('Shift Started', `Check-in recorded for ${worker.name} (${formatItemTitle(parsed.itemSlug)}).`, 'success');
+            } else {
+                const elapsedMs = Date.now() - Number(existingShift.entryTime || 0);
+                if (elapsedMs < SHIFT_COOLDOWN_MS) {
+                    showToast('Double-Scan Guard', 'Shift just started (<5s cooldown). Use Complete / End Shift or wait 5s.', 'warning');
+                } else {
+                    const completed = completeProductionShift(existingShift.id);
+                    showToast('Shift Completed', `${worker.name} finished ${formatItemTitle(parsed.itemSlug)} (${completed.durationMinutes} min).`, 'success');
+                }
+            }
+        }
+
+        updateShiftPanelUI(worker.name, parsed);
+        if (qtyForm) qtyForm.style.display = 'block';
+        if (qtySubmitBtn) {
+            qtySubmitBtn.textContent = parsed.action === 'PRODUCTION'
+                ? `Log +Produced Units (${formatItemTitle(parsed.itemSlug)})`
+                : `Log -Dispatched Units (${formatItemTitle(parsed.itemSlug)})`;
+        }
+    }
+
+    function renderSandboxStockStrip() {
+        const strip = document.getElementById('qrSandboxStockStrip');
+        if (!strip) return;
+        const entries = Object.entries(sandboxState.inventory || {});
+        if (entries.length === 0) {
+            strip.innerHTML = '';
+            return;
+        }
+        strip.innerHTML = entries.map(([slug, count]) => {
+            const qty = Number(count) || 0;
+            const warnStyle = qty < 0 ? 'border-color:rgba(245,158,11,0.6);color:#fcd34d;' : '';
+            return `<span class="qr-stock-chip" style="${warnStyle}">${escapeHtml(formatItemTitle(slug))}: <strong>${qty}</strong></span>`;
+        }).join('');
+    }
+
+    function renderGeofenceZoneSelector() {
+        const select = document.getElementById('geofenceZoneSelect');
+        if (!select) return;
+        const currentVal = select.value;
+        const zones = Object.values(sandboxState.geofences || {});
+        select.innerHTML = '';
+        zones.forEach(z => {
+            const opt = document.createElement('option');
+            opt.value = z.id;
+            opt.textContent = `${z.label} (${(z.allowedActions || []).join('/')})`;
+            select.appendChild(opt);
+        });
+        const nextSelected = (currentVal && sandboxState.geofences[currentVal])
+            ? currentVal
+            : (zones[0] ? zones[0].id : '');
+        if (nextSelected) {
+            select.value = nextSelected;
+            populateGeofenceForm(nextSelected);
+        }
+    }
+
+    function populateGeofenceForm(zoneId) {
+        const zone = sandboxState.geofences[zoneId];
+        if (!zone) return;
+        const idInput = document.getElementById('gfZoneIdInput');
+        const labelInput = document.getElementById('gfZoneLabelInput');
+        const latInput = document.getElementById('gfLatInput');
+        const lngInput = document.getElementById('gfLngInput');
+        const radiusInput = document.getElementById('gfRadiusInput');
+        const prodCheck = document.getElementById('gfAllowProdCheck');
+        const delivCheck = document.getElementById('gfAllowDelivCheck');
+        const delBtn = document.getElementById('gfDeleteZoneBtn');
+
+        if (idInput) {
+            idInput.value = zone.id;
+            idInput.readOnly = zone.id === 'production' || zone.id === 'warehouse_delivery';
+        }
+        if (labelInput) labelInput.value = zone.label || '';
+        if (latInput) latInput.value = Number(zone.lat).toFixed(6);
+        if (lngInput) lngInput.value = Number(zone.lng).toFixed(6);
+        if (radiusInput) radiusInput.value = zone.radiusMeters || 50;
+        if (prodCheck) prodCheck.checked = Array.isArray(zone.allowedActions) && zone.allowedActions.includes('PRODUCTION');
+        if (delivCheck) delivCheck.checked = Array.isArray(zone.allowedActions) && zone.allowedActions.includes('DELIVERY');
+        if (delBtn) delBtn.disabled = zone.id === 'production' || zone.id === 'warehouse_delivery';
+    }
+
+    function renderQrPrintableLabels() {
+        const grid = document.getElementById('qrLabelsGrid');
+        if (!grid) return;
+
+        const labelSpecs = [
+            { code: 'PROD_DISHWASHER', kind: 'prod', title: 'Dishwasher — Production' },
+            { code: 'PROD_FLOOR_CLEANER', kind: 'prod', title: 'Floor Cleaner — Production' },
+            { code: 'PROD_PHENYL', kind: 'prod', title: 'Phenyl — Production' },
+            { code: 'PROD_BATHROOM_CLEANER', kind: 'prod', title: 'Bathroom Cleaner — Production' },
+            { code: 'PROD_GLASS_CLEANER', kind: 'prod', title: 'Glass Cleaner — Production' },
+            { code: 'PROD_HANDWASH', kind: 'prod', title: 'Handwash — Production' },
+            { code: 'DELIV_DISHWASHER', kind: 'deliv', title: 'Dishwasher — Dispatch' },
+            { code: 'DELIV_FLOOR_CLEANER', kind: 'deliv', title: 'Floor Cleaner — Dispatch' },
+            { code: 'DELIV_PHENYL', kind: 'deliv', title: 'Phenyl — Dispatch' },
+            { code: 'DELIV_HANDWASH', kind: 'deliv', title: 'Handwash — Dispatch' }
+        ];
+
+        grid.innerHTML = labelSpecs.map(spec => {
+            let qrSvgHtml = `<div style="padding:1rem;border:1px dashed #94a3b8;font-family:monospace;font-size:0.75rem;">${escapeHtml(spec.code)}</div>`;
+            if (typeof qrcode === 'function') {
+                const qr = qrcode(0, 'M');
+                qr.addData(spec.code);
+                qr.make();
+                qrSvgHtml = qr.createSvgTag({ cellSize: 4, margin: 2 });
+            }
+            const tagText = spec.kind === 'prod' ? 'GREEN · PRODUCTION TABLE' : 'BLUE · DISPATCH GATE';
+            return `
+                <div class="qr-label-card ${spec.kind}">
+                    <span class="qr-label-tag">${tagText}</span>
+                    <div style="margin:0.45rem auto;display:flex;justify-content:center;">${qrSvgHtml}</div>
+                    <div style="font-weight:700;font-size:0.85rem;color:#111827;">${escapeHtml(spec.title)}</div>
+                    <div style="font-family:monospace;font-size:0.78rem;color:#475569;margin-top:0.15rem;">${escapeHtml(spec.code)}</div>
+                </div>
+            `;
+        }).join('');
+    }
+
+    function renderQrCalendar() {
+        const labelEl = document.getElementById('qrCalendarMonthLabel');
+        const gridEl = document.getElementById('qrCalendarGrid');
+        const detailEl = document.getElementById('qrCalendarDayDetail');
+        if (!gridEl) return;
+
+        const firstOfMonth = new Date(calViewYear, calViewMonth, 1);
+        const monthName = firstOfMonth.toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
+        if (labelEl) labelEl.textContent = monthName;
+
+        const dailyTotals = {};
+        (sandboxState.logs || []).forEach(log => {
+            const key = log.date || getLocalDateKey(log.timestamp);
+            if (!dailyTotals[key]) dailyTotals[key] = { prod: 0, deliv: 0, items: [] };
+            if (log.action === 'PRODUCTION') dailyTotals[key].prod += Number(log.quantity || 0);
+            else if (log.action === 'DELIVERY') dailyTotals[key].deliv += Number(log.quantity || 0);
+            dailyTotals[key].items.push(log);
+        });
+
+        const firstWeekday = firstOfMonth.getDay();
+        const daysInMonth = new Date(calViewYear, calViewMonth + 1, 0).getDate();
+        let html = '';
+
+        for (let i = 0; i < firstWeekday; i++) {
+            html += `<div class="qr-cal-cell empty"></div>`;
+        }
+
+        for (let day = 1; day <= daysInMonth; day++) {
+            const dateKey = `${calViewYear}-${String(calViewMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+            const dayData = dailyTotals[dateKey];
+            const isSelected = dateKey === calSelectedDateKey;
+            const prodBadge = dayData && dayData.prod > 0
+                ? `<span class="qr-cal-badge prod">+${dayData.prod} Prod</span>`
+                : '';
+            const delivBadge = dayData && dayData.deliv > 0
+                ? `<span class="qr-cal-badge deliv">-${dayData.deliv} Deliv</span>`
+                : '';
+
+            html += `
+                <button type="button" class="qr-cal-cell${isSelected ? ' selected' : ''}" data-date-key="${dateKey}">
+                    <span class="qr-cal-day">${day}</span>
+                    ${prodBadge}
+                    ${delivBadge}
+                </button>
+            `;
+        }
+
+        gridEl.innerHTML = html;
+        gridEl.querySelectorAll('.qr-cal-cell[data-date-key]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                calSelectedDateKey = btn.dataset.dateKey;
+                renderQrCalendar();
+            });
+        });
+
+        if (detailEl) {
+            const logsForDay = (sandboxState.logs || []).filter(l => (l.date || getLocalDateKey(l.timestamp)) === calSelectedDateKey);
+            const shiftsForDay = (sandboxState.production_tasks || []).filter(s => s.date === calSelectedDateKey);
+            if (logsForDay.length === 0 && shiftsForDay.length === 0) {
+                detailEl.textContent = `${calSelectedDateKey}: No QR scans or shift logs recorded yet in local sandbox.`;
+            } else {
+                const logLines = logsForDay.map(l =>
+                    `${formatClockTime(l.timestamp)} · ${escapeHtml(l.worker)} · ${l.action === 'PRODUCTION' ? '+' : '-'}${l.quantity} ${escapeHtml(formatItemTitle(l.item))} (${escapeHtml(l.action)})`
+                );
+                const shiftLines = shiftsForDay.map(s => {
+                    const mins = s.status === 'IN_PROGRESS'
+                        ? Math.max(0, Math.round((Date.now() - s.entryTime) / 60000))
+                        : s.durationMinutes;
+                    return `Shift: ${escapeHtml(s.employeeName)} · ${escapeHtml(formatItemTitle(s.item))} · ${s.status} (${mins}m)`;
+                });
+                detailEl.innerHTML = `<strong>${escapeHtml(calSelectedDateKey)}</strong><br>${[...logLines, ...shiftLines].join('<br>')}`;
+            }
+        }
+    }
+
+    function renderQrTrackerPanels() {
+        const stripEl = document.getElementById('qrActiveShiftStrip');
+        const shiftsBody = document.getElementById('qrShiftsBody');
+
+        const activeShifts = (sandboxState.production_tasks || []).filter(t => t.status === 'IN_PROGRESS');
+        if (stripEl) {
+            if (activeShifts.length === 0) {
+                stripEl.innerHTML = `<span style="font-size:0.84rem;color:var(--text-secondary);">Active / On-Shift: None currently clocked in via QR.</span>`;
+            } else {
+                stripEl.innerHTML = `<strong style="font-size:0.84rem;margin-right:0.35rem;">Active / On-Shift:</strong>` +
+                    activeShifts.map(s => {
+                        const mins = Math.max(0, Math.round((Date.now() - s.entryTime) / 60000));
+                        return `<span class="qr-active-worker-pill">${escapeHtml(s.employeeName)} · ${escapeHtml(formatItemTitle(s.item))} (${mins}m) <button type="button" class="qr-inline-end-shift" data-shift-id="${escapeHtml(s.id)}" style="margin-left:0.35rem;background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;font-weight:700;">End</button></span>`;
+                    }).join('');
+                stripEl.querySelectorAll('.qr-inline-end-shift').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const done = completeProductionShift(btn.dataset.shiftId);
+                        if (done) showToast('Shift Completed', `${done.employeeName} (${done.durationMinutes} min).`, 'success');
+                    });
+                });
+            }
+        }
+
+        if (shiftsBody) {
+            const shifts = sandboxState.production_tasks || [];
+            if (shifts.length === 0) {
+                shiftsBody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--text-secondary);padding:1rem;">No sandbox QR shifts recorded yet. Scan a PROD_ label to start a shift.</td></tr>`;
+            } else {
+                shiftsBody.innerHTML = shifts.slice(0, 20).map(s => {
+                    const isLive = s.status === 'IN_PROGRESS';
+                    const mins = isLive
+                        ? Math.max(0, Math.round((Date.now() - s.entryTime) / 60000))
+                        : Number(s.durationMinutes || 0);
+                    const durationDisplay = isLive ? `${mins}m (live)` : `${mins}m`;
+                    const statusBadge = isLive
+                        ? `<span class="qr-active-worker-pill">IN_PROGRESS <button type="button" class="qr-inline-end-shift" data-shift-id="${escapeHtml(s.id)}" style="margin-left:0.35rem;background:none;border:none;color:inherit;text-decoration:underline;cursor:pointer;font-weight:700;">End Shift</button></span>`
+                        : `<span class="task-status-badge completed">COMPLETED</span>`;
+                    return `
+                        <tr>
+                            <td data-label="Worker" style="font-weight:600;">${escapeHtml(s.employeeName)}</td>
+                            <td data-label="Item">${escapeHtml(formatItemTitle(s.item))}</td>
+                            <td data-label="Entry">${formatClockTime(s.entryTime)}</td>
+                            <td data-label="Exit">${s.exitTime ? formatClockTime(s.exitTime) : '—'}</td>
+                            <td data-label="Duration">${durationDisplay}</td>
+                            <td data-label="Status">${statusBadge}</td>
+                        </tr>
+                    `;
+                }).join('');
+
+                shiftsBody.querySelectorAll('.qr-inline-end-shift').forEach(btn => {
+                    btn.addEventListener('click', () => {
+                        const done = completeProductionShift(btn.dataset.shiftId);
+                        if (done) {
+                            showToast('Shift Completed', `${done.employeeName} (${done.durationMinutes} min).`, 'success');
+                            if (pendingScanState) {
+                                updateShiftPanelUI(getSavedWorkerIdentity().name, pendingScanState.parsed);
+                            }
+                        }
+                    });
+                });
+            }
+        }
+
+        renderSandboxStockStrip();
+        renderQrCalendar();
+    }
+
+    // Wire Admin Panel Scanner, Labels, Geofence & Role Preview Events
+    document.getElementById('adminScanTriggerBtn')?.addEventListener('click', async () => {
+        const drawer = document.getElementById('adminScannerDrawer');
+        if (!drawer) return;
+        const willOpen = drawer.style.display === 'none' || !drawer.style.display;
+        if (willOpen) {
+            loadWorkerIdentityInputs();
+            drawer.style.display = 'block';
+            updateGpsStatusBadge();
+            renderSandboxStockStrip();
+            await startCameraScanner();
+        } else {
+            await stopCameraScanner(true);
+        }
+    });
+
+    document.getElementById('closeAdminScannerBtn')?.addEventListener('click', async () => {
+        await stopCameraScanner(true);
+    });
+
+    document.getElementById('qrRefreshGpsBtn')?.addEventListener('click', async () => {
+        try {
+            await requestFreshLiveGps();
+            showToast('GPS Updated', 'Fresh location acquired (accuracy +/-' + Math.round(latestGpsFix.accuracy) + 'm).', 'success');
+        } catch (err) {
+            showToast('GPS Error', err.message, 'danger');
+        }
+    });
+
+    document.getElementById('qrSaveWorkerBtn')?.addEventListener('click', () => {
+        const nameInput = document.getElementById('qrWorkerNameInput');
+        const pinInput = document.getElementById('qrWorkerPinInput');
+        const name = (nameInput?.value || '').trim();
+        const pin = (pinInput?.value || '').trim();
+        if (!name) {
+            showToast('Missing Name', 'Enter worker name first.', 'warning');
+            return;
+        }
+        if (!/^\d{4}$/.test(pin)) {
+            showToast('Invalid PIN', 'Enter a 4-digit numeric PIN.', 'warning');
+            return;
+        }
+        localStorage.setItem(WORKER_NAME_STORAGE_KEY, name);
+        localStorage.setItem(WORKER_PIN_STORAGE_KEY, pin);
+        showToast('Worker Identity Saved', `Active scanner identity set to ${name}.`, 'success');
+    });
+
+    document.getElementById('qrRunSimScanBtn')?.addEventListener('click', async () => {
+        const codeSelect = document.getElementById('qrSimCodeSelect');
+        const presetSelect = document.getElementById('qrSimLocationPreset');
+        const qrCode = codeSelect?.value || 'PROD_DISHWASHER';
+        const preset = presetSelect?.value || 'production';
+
+        let coords;
+        if (preset === 'live') {
+            try {
+                coords = await requestFreshLiveGps();
+            } catch (err) {
+                showToast('GPS Error', err.message, 'danger');
+                return;
+            }
+        } else if (preset === 'outside') {
+            const base = sandboxState.geofences.production || Object.values(sandboxState.geofences)[0];
+            coords = {
+                lat: Number(base.lat) + 0.045,
+                lng: Number(base.lng) + 0.045,
+                accuracy: 10,
+                timestamp: Date.now(),
+                simulated: true
+            };
+        } else {
+            const targetZone = sandboxState.geofences[preset] || Object.values(sandboxState.geofences)[0];
+            coords = {
+                lat: Number(targetZone.lat),
+                lng: Number(targetZone.lng),
+                accuracy: 8,
+                timestamp: Date.now(),
+                simulated: true
+            };
+        }
+
+        latestGpsFix = coords;
+        updateGpsStatusBadge();
+        await handleDecodedQrScan(qrCode, coords);
+    });
+
+    document.querySelectorAll('.qr-qty-tap').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const qtyInput = document.getElementById('qrQtyInput');
+            if (!qtyInput) return;
+            const delta = parseInt(btn.dataset.delta || '1', 10);
+            const current = parseInt(qtyInput.value || '0', 10);
+            qtyInput.value = String(Math.max(1, (Number.isFinite(current) ? current : 0) + delta));
+        });
+    });
+
+    document.getElementById('qrStartShiftBtn')?.addEventListener('click', () => {
+        if (!pendingScanState) return;
+        const worker = getSavedWorkerIdentity();
+        if (!worker.name) return;
+        startProductionShift(worker.name, pendingScanState.parsed, pendingScanState.coords);
+        updateShiftPanelUI(worker.name, pendingScanState.parsed);
+        showToast('Shift Started', `Started shift for ${worker.name}.`, 'success');
+    });
+
+    document.getElementById('qrEndShiftBtn')?.addEventListener('click', () => {
+        const shiftId = document.getElementById('qrEndShiftBtn')?.dataset.shiftId;
+        if (!shiftId) return;
+        const done = completeProductionShift(shiftId);
+        if (done) {
+            showToast('Shift Completed', `${done.employeeName} completed shift (${done.durationMinutes} min).`, 'success');
+            if (pendingScanState) {
+                updateShiftPanelUI(getSavedWorkerIdentity().name, pendingScanState.parsed);
+            }
+        }
+    });
+
+    document.getElementById('qrQuantityForm')?.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        if (!pendingScanState) {
+            showToast('Scan Required', 'Scan or simulate a valid QR label first.', 'warning');
+            return;
+        }
+        const worker = getSavedWorkerIdentity();
+        if (!worker.name) {
+            showToast('Worker Required', 'Save Worker Name & 4-digit PIN first.', 'warning');
+            return;
+        }
+
+        // Re-check fresh GPS at submission time unless using desktop simulator preset
+        let submitCoords = pendingScanState.coords;
+        if (!submitCoords?.simulated) {
+            if (!isGpsFresh(latestGpsFix)) {
+                try {
+                    submitCoords = await requestFreshLiveGps();
+                } catch (err) {
+                    showToast('GPS Stale', err.message, 'danger');
+                    return;
+                }
+            } else {
+                submitCoords = latestGpsFix;
+            }
+            const recheck = validateGeofence(pendingScanState.parsed.action, submitCoords, sandboxState.geofences);
+            if (!recheck.allowed) {
+                showToast('Geofence Blocked', recheck.reason, 'danger');
+                return;
+            }
+        }
+
+        const qtyVal = parseInt(document.getElementById('qrQtyInput')?.value || '0', 10);
+        try {
+            const result = commitSandboxStockAction({ parsed: pendingScanState.parsed, coords: submitCoords }, qtyVal, worker.name);
+            const sign = pendingScanState.parsed.action === 'PRODUCTION' ? '+' : '-';
+            showToast(
+                'Sandbox Stock Updated',
+                `${formatItemTitle(pendingScanState.parsed.itemSlug)}: ${result.previousQty} -> ${result.newQty} (${sign}${qtyVal})`,
+                'success'
+            );
+            document.getElementById('qrQtyInput').value = '1';
+            await stopCameraScanner(true);
+        } catch (err) {
+            showToast('Submit Error', err.message, 'danger');
+        }
+    });
+
+    document.getElementById('adminQrLabelsBtn')?.addEventListener('click', () => {
+        const drawer = document.getElementById('qrLabelsDrawer');
+        if (!drawer) return;
+        const willOpen = drawer.style.display === 'none' || !drawer.style.display;
+        drawer.style.display = willOpen ? 'block' : 'none';
+        if (willOpen) renderQrPrintableLabels();
+    });
+
+    document.getElementById('closeQrLabelsBtn')?.addEventListener('click', () => {
+        const drawer = document.getElementById('qrLabelsDrawer');
+        if (drawer) drawer.style.display = 'none';
+    });
+
+    document.getElementById('qrPrintLabelsBtn')?.addEventListener('click', () => {
+        window.print();
+    });
+
+    // Geofence Zone CRUD Handlers (Super Admin Local Sandbox Only)
+    document.getElementById('geofenceZoneSelect')?.addEventListener('change', (e) => {
+        populateGeofenceForm(e.target.value);
+    });
+
+    document.getElementById('gfNewZoneBtn')?.addEventListener('click', () => {
+        if (!window.isSuperAdmin) return;
+        const idInput = document.getElementById('gfZoneIdInput');
+        const labelInput = document.getElementById('gfZoneLabelInput');
+        const latInput = document.getElementById('gfLatInput');
+        const lngInput = document.getElementById('gfLngInput');
+        const radiusInput = document.getElementById('gfRadiusInput');
+        const prodCheck = document.getElementById('gfAllowProdCheck');
+        const delivCheck = document.getElementById('gfAllowDelivCheck');
+        const delBtn = document.getElementById('gfDeleteZoneBtn');
+
+        if (idInput) {
+            idInput.readOnly = false;
+            idInput.value = `zone_${Date.now().toString().slice(-4)}`;
+        }
+        if (labelInput) labelInput.value = 'Custom Site Zone';
+        if (latInput) latInput.value = '';
+        if (lngInput) lngInput.value = '';
+        if (radiusInput) radiusInput.value = '50';
+        if (prodCheck) prodCheck.checked = true;
+        if (delivCheck) delivCheck.checked = false;
+        if (delBtn) delBtn.disabled = true;
+    });
+
+    document.getElementById('gfCaptureLocationBtn')?.addEventListener('click', async () => {
+        if (!window.isSuperAdmin) return;
+        try {
+            const fix = await requestFreshLiveGps();
+            const latInput = document.getElementById('gfLatInput');
+            const lngInput = document.getElementById('gfLngInput');
+            if (latInput) latInput.value = fix.lat.toFixed(6);
+            if (lngInput) lngInput.value = fix.lng.toFixed(6);
+            document.getElementById('geofenceSetupForm')?.requestSubmit();
+        } catch (err) {
+            showToast('Location Capture Failed', err.message, 'danger');
+        }
+    });
+
+    document.getElementById('geofenceSetupForm')?.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (!window.isSuperAdmin) return;
+        const zoneId = String(document.getElementById('gfZoneIdInput')?.value || '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_]+/g, '_');
+        const label = String(document.getElementById('gfZoneLabelInput')?.value || '').trim();
+        const lat = parseFloat(document.getElementById('gfLatInput')?.value || '');
+        const lng = parseFloat(document.getElementById('gfLngInput')?.value || '');
+        const radiusMeters = parseInt(document.getElementById('gfRadiusInput')?.value || '50', 10);
+        const allowedActions = [];
+        if (document.getElementById('gfAllowProdCheck')?.checked) allowedActions.push('PRODUCTION');
+        if (document.getElementById('gfAllowDelivCheck')?.checked) allowedActions.push('DELIVERY');
+
+        if (!zoneId || !label) {
+            showToast('Invalid Zone', 'Zone ID and label are required.', 'danger');
+            return;
+        }
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+            showToast('Invalid Coordinates', 'Latitude must be -90..90 and Longitude -180..180.', 'danger');
+            return;
+        }
+        if (!Number.isFinite(radiusMeters) || radiusMeters < 5) {
+            showToast('Invalid Radius', 'Radius must be at least 5 meters.', 'danger');
+            return;
+        }
+        if (allowedActions.length === 0) {
+            showToast('Missing Action', 'Select at least one permitted action (PRODUCTION or DELIVERY).', 'danger');
+            return;
+        }
+
+        sandboxState.geofences[zoneId] = {
+            id: zoneId,
+            label,
+            lat,
+            lng,
+            radiusMeters,
+            allowedActions,
+            updatedAt: Date.now()
+        };
+        saveQrSandboxState();
+        renderGeofenceZoneSelector();
+        const zoneSelect = document.getElementById('geofenceZoneSelect');
+        if (zoneSelect) zoneSelect.value = zoneId;
+        populateGeofenceForm(zoneId);
+        showToast('Geofence Saved (Sandbox)', `${label} (${radiusMeters}m) saved locally.`, 'success');
+    });
+
+    document.getElementById('gfDeleteZoneBtn')?.addEventListener('click', () => {
+        if (!window.isSuperAdmin) return;
+        const zoneId = String(document.getElementById('gfZoneIdInput')?.value || '').trim();
+        if (!zoneId || zoneId === 'production' || zoneId === 'warehouse_delivery') {
+            showToast('Protected Zone', 'Default zones can be edited but not deleted.', 'warning');
+            return;
+        }
+        delete sandboxState.geofences[zoneId];
+        saveQrSandboxState();
+        renderGeofenceZoneSelector();
+        showToast('Zone Deleted', `Removed ${zoneId} from sandbox geofences.`, 'info');
+    });
+
+    // Sandbox Role Preview & Reset Handlers
+    document.getElementById('sandboxRolePreviewSelect')?.addEventListener('change', (e) => {
+        if (typeof window.applySandboxRolePreview === 'function') {
+            window.applySandboxRolePreview(e.target.value);
+        }
+    });
+
+    document.getElementById('resetQrSandboxBtn')?.addEventListener('click', () => {
+        sandboxState = createDefaultQrSandboxState();
+        saveQrSandboxState();
+        pendingScanState = null;
+        document.getElementById('qrDetectedPanel')?.style && (document.getElementById('qrDetectedPanel').style.display = 'none');
+        document.getElementById('qrEmptyScanState')?.style && (document.getElementById('qrEmptyScanState').style.display = 'block');
+        renderGeofenceZoneSelector();
+        renderQrTrackerPanels();
+        showToast('Sandbox Reset', 'Local QR, geofence, shift & calendar sandbox reset to defaults.', 'info');
+    });
+
+    // Monthly QR Calendar Navigation
+    document.getElementById('qrCalPrevBtn')?.addEventListener('click', () => {
+        calViewMonth -= 1;
+        if (calViewMonth < 0) {
+            calViewMonth = 11;
+            calViewYear -= 1;
+        }
+        renderQrCalendar();
+    });
+
+    document.getElementById('qrCalNextBtn')?.addEventListener('click', () => {
+        calViewMonth += 1;
+        if (calViewMonth > 11) {
+            calViewMonth = 0;
+            calViewYear += 1;
+        }
+        renderQrCalendar();
+    });
+
+    // Stop camera stream cleanly when navigating away from Admin Panel & close mobile drawer <= 768px
+    document.querySelectorAll('.nav-item').forEach(navEl => {
+        navEl.addEventListener('click', () => {
+            if (navEl.dataset.section !== 'admin') {
+                stopCameraScanner(false);
+            }
+            if (window.innerWidth <= 768 && typeof closeSidebar === 'function') {
+                closeSidebar();
+            }
+            if (navEl.dataset.section === 'tasks') {
+                renderQrTrackerPanels();
+            }
+        });
+    });
+
+    // Refresh elapsed shift minutes and GPS age every 1s (GPS badge) / 60s (shifts)
+    setInterval(() => {
+        const drawer = document.getElementById('adminScannerDrawer');
+        if (drawer && drawer.style.display !== 'none') {
+            updateGpsStatusBadge();
+        }
+    }, 1000);
+
+    setInterval(() => {
+        renderQrTrackerPanels();
+    }, 60000);
+
+    // Expose pure helpers & sandbox API for automated testing and diagnostics
+    window.WorkSyncQrSandbox = {
+        calculateHaversineMeters,
+        parseQrCode,
+        validateGeofence,
+        isGpsFresh,
+        getLocalDateKey,
+        handleDecodedQrScan,
+        commitSandboxStockAction,
+        startProductionShift,
+        completeProductionShift,
+        getState: () => sandboxState,
+        resetState: () => {
+            sandboxState = createDefaultQrSandboxState();
+            saveQrSandboxState();
+            renderQrTrackerPanels();
+            return sandboxState;
+        }
+    };
+
+    // Initial render & role sync if auth resolved early
+    loadWorkerIdentityInputs();
+    renderQrTrackerPanels();
+    if (typeof window.realUserRole !== 'undefined') {
+        window.syncQrGeofenceRoleAccess();
+    }
 
 });

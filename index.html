@@ -4,16 +4,24 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://www.gstatic.com https://unpkg.com https://cdnjs.cloudflare.com https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://firestore.googleapis.com https://*.googleapis.com https://*.firebaseio.com wss://*.firebaseio.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com; object-src 'none'; base-uri 'self'; form-action 'self';">
+    <meta name="theme-color" content="#2dd4bf">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="../manifest.json">
+    <link rel="apple-touch-icon" href="../icon.svg">
     <title>Inventory Manager - WorkSync Enterprise</title>
-    <link rel="stylesheet" href="style.css">
-    <link rel="stylesheet" href="worksync-theme.css">
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="../css/style.css">
+    <link rel="stylesheet" href="../css/worksync-theme.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Newsreader:opsz,wght@6..72,400;6..72,500;6..72,600&display=swap" rel="stylesheet">
 
-
+    <!-- QR Scanner & Generator (Html5Qrcode only; no image upload picker) -->
+    <script src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js" crossorigin="anonymous"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcode-generator/1.4.4/qrcode.min.js" crossorigin="anonymous"></script>
 
     <!-- Firebase Compat SDK -->
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
-    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js" crossorigin="anonymous"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js" crossorigin="anonymous"></script>
 </head>
 
 <body>
@@ -52,11 +60,9 @@
                     <li class="nav-item" data-section="wages" id="nav-wages" style="display: none;">
                         <span class="nav-label">Wages Dashboard</span>
                     </li>
-                    <!-- Member Payments nav item temporarily commented out
                     <li class="nav-item" data-section="member-payments" id="nav-member-payments" style="display: none;">
                         <span class="nav-label">Member Payments</span>
                     </li>
-                    -->
                 </ul>
             </div>
             <div class="sidebar-footer">
@@ -80,7 +86,7 @@
 
                     <!-- Notification Area -->
                     <div class="notif-bell-wrap">
-                        <button id="notifBellBtn" class="notif-bell-btn" onclick="toggleNotifPanel()"
+                        <button id="notifBellBtn" class="notif-bell-btn"
                             aria-label="Notifications"
                             style="background: none; border: none; color: var(--text-primary); cursor: pointer; font-size: 0.9rem;">
                             Alerts
@@ -90,7 +96,7 @@
                         <div id="notifPanel" class="notif-panel">
                             <div class="notif-panel-header">
                                 <span class="notif-panel-title">Alerts</span>
-                                <button class="notif-clear-btn" onclick="clearAllNotifications()">Clear all</button>
+                                <button type="button" class="notif-clear-btn">Clear all</button>
                             </div>
                             <div id="notifList" class="notif-list">
                                 <div class="notif-empty">No notifications yet</div>
@@ -170,13 +176,215 @@
                  ADMIN PANEL SECTION (Users)
                  =========================== -->
             <section id="admin-section" class="page-section">
-                <div class="warehouse-header">
+                <div class="warehouse-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;">
                     <div>
                         <h2 class="warehouse-title" id="admin-section-title">Admin Panel</h2>
                         <p class="warehouse-subtitle" id="admin-section-subtitle">Manage system users, adjust access
                             roles, and route notifications.</p>
                     </div>
+                    <div class="admin-header-actions" style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+                        <button type="button" id="adminScanTriggerBtn" class="btn-scan-trigger" aria-expanded="false" aria-controls="adminScannerDrawer">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M3 7V5a2 2 0 0 1 2-2h2"/>
+                                <path d="M17 3h2a2 2 0 0 1 2 2v2"/>
+                                <path d="M21 17v2a2 2 0 0 1-2 2h-2"/>
+                                <path d="M7 21H5a2 2 0 0 1-2-2v-2"/>
+                                <rect x="7" y="7" width="10" height="10" rx="1"/>
+                            </svg>
+                            <span>Scan</span>
+                            <span id="scanStatusDot" class="scan-status-dot" title="Camera idle"></span>
+                        </button>
+                        <button type="button" id="adminQrLabelsBtn" class="btn-grid-action">QR Labels</button>
+                    </div>
                 </div>
+
+                <!-- Disconnected Local Sandbox Banner & Role Preview -->
+                <div id="qrSandboxBanner" class="qr-sandbox-banner">
+                    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                        <span class="qr-sandbox-pill">Local Sandbox Mode</span>
+                        <span style="font-size:0.8rem;color:var(--text-secondary);">Disconnected from live Firestore — QR scans, geofence edits, shifts &amp; logs stay local and will not alter your database.</span>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                        <div id="sandboxRolePreviewWrap" style="display:none;align-items:center;gap:0.4rem;">
+                            <label for="sandboxRolePreviewSelect" style="font-size:0.75rem;color:var(--text-secondary);margin:0;">Preview Role:</label>
+                            <select id="sandboxRolePreviewSelect" class="select-filter" style="min-height:36px;">
+                                <option value="super_admin">SUPER_ADMIN</option>
+                                <option value="admin">ADMIN</option>
+                                <option value="user">USER</option>
+                            </select>
+                        </div>
+                        <button type="button" id="resetQrSandboxBtn" class="btn-grid-action">Reset Sandbox</button>
+                    </div>
+                </div>
+
+                <!-- Collapsible Inline Camera Scanner Drawer -->
+                <div id="adminScannerDrawer" class="qr-scanner-drawer" style="display:none;">
+                    <div class="qr-drawer-header">
+                        <div>
+                            <h3 style="margin:0;font-size:1.02rem;color:var(--text-primary);">Worker QR Scanner &amp; Stock Check-In</h3>
+                            <span id="qrGpsStatusBadge" class="qr-gps-badge">GPS: Waiting for fresh fix...</span>
+                        </div>
+                        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                            <button type="button" id="qrRefreshGpsBtn" class="btn-grid-action">Refresh GPS</button>
+                            <button type="button" id="closeAdminScannerBtn" class="btn-danger">Close Camera</button>
+                        </div>
+                    </div>
+
+                    <!-- Worker Identity persisted in localStorage -->
+                    <div class="qr-worker-identity-row">
+                        <div class="form-group" style="margin:0;">
+                            <label for="qrWorkerNameInput">Worker Name</label>
+                            <input type="text" id="qrWorkerNameInput" placeholder="e.g., jay">
+                        </div>
+                        <div class="form-group" style="margin:0;">
+                            <label for="qrWorkerPinInput">4-Digit Shop PIN</label>
+                            <input type="password" id="qrWorkerPinInput" maxlength="4" inputmode="numeric" pattern="[0-9]{4}" placeholder="1234">
+                        </div>
+                        <button type="button" id="qrSaveWorkerBtn" class="btn-primary">Save Worker</button>
+                    </div>
+
+                    <!-- Live Rear Camera Mount (Html5Qrcode only; no image upload) -->
+                    <div class="qr-camera-grid">
+                        <div class="qr-camera-box">
+                            <div id="qrReaderMount" class="qr-reader-mount"></div>
+                            <p id="qrCameraHint" style="font-size:0.78rem;color:var(--text-secondary);margin-top:0.5rem;">
+                                Uses live rear camera + fresh GPS (&le;15s). Photo/gallery uploads are blocked.
+                            </p>
+                            <!-- Desktop Sandbox Test Simulator (no file picker) -->
+                            <details style="margin-top:0.65rem;border-top:1px solid var(--border-color);padding-top:0.55rem;">
+                                <summary style="cursor:pointer;font-size:0.78rem;color:var(--primary-color);font-weight:600;">Desktop Sandbox Test Simulator (Camera/GPS fallback)</summary>
+                                <div style="display:grid;grid-template-columns:1fr 1fr;gap:0.5rem;margin-top:0.55rem;">
+                                    <select id="qrSimCodeSelect" class="select-filter">
+                                        <option value="PROD_DISHWASHER">PROD_DISHWASHER</option>
+                                        <option value="PROD_FLOOR_CLEANER">PROD_FLOOR_CLEANER</option>
+                                        <option value="PROD_PHENYL">PROD_PHENYL</option>
+                                        <option value="DELIV_DISHWASHER">DELIV_DISHWASHER</option>
+                                        <option value="DELIV_HANDWASH">DELIV_HANDWASH</option>
+                                    </select>
+                                    <select id="qrSimLocationPreset" class="select-filter">
+                                        <option value="live">Use Live GPS</option>
+                                        <option value="production">Simulate Production Site</option>
+                                        <option value="warehouse_delivery">Simulate Dispatch Gate</option>
+                                        <option value="outside">Simulate Outside Geofence (5km away)</option>
+                                    </select>
+                                </div>
+                                <button type="button" id="qrRunSimScanBtn" class="btn-grid-action" style="margin-top:0.5rem;width:100%;">Simulate Scan in Sandbox</button>
+                            </details>
+                        </div>
+
+                        <!-- Minimal Action & Quantity Panel shown on valid geofenced scan -->
+                        <div class="qr-action-box">
+                            <div id="qrEmptyScanState" style="color:var(--text-secondary);font-size:0.85rem;padding:1rem;text-align:center;">
+                                Scan a green <strong>PROD_*</strong> or blue <strong>DELIV_*</strong> QR code to log production entry/exit or stock quantities.
+                            </div>
+                            <div id="qrDetectedPanel" style="display:none;">
+                                <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;flex-wrap:wrap;margin-bottom:0.75rem;">
+                                    <span id="qrDetectedActionBadge" class="qr-action-badge">PRODUCTION</span>
+                                    <span id="qrDetectedItemLabel" style="font-weight:700;font-size:1rem;color:var(--text-primary);">DISHWASHER</span>
+                                </div>
+                                <div id="qrGeofenceResultMsg" style="font-size:0.8rem;margin-bottom:0.85rem;padding:0.5rem 0.65rem;border-radius:6px;background:rgba(45,212,191,0.08);border:1px solid rgba(45,212,191,0.25);"></div>
+
+                                <!-- Production Shift Lifecycle Box (PROD_* only) -->
+                                <div id="qrShiftControlBox" style="display:none;margin-bottom:1rem;padding:0.75rem;border-radius:6px;background:rgba(255,255,255,0.03);border:1px solid var(--border-color);">
+                                    <div id="qrShiftStatusText" style="font-size:0.82rem;color:var(--text-primary);margin-bottom:0.5rem;"></div>
+                                    <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                                        <button type="button" id="qrStartShiftBtn" class="btn-primary" style="display:none;flex:1;">Start Production Shift</button>
+                                        <button type="button" id="qrEndShiftBtn" class="btn-danger" style="display:none;flex:1;">Complete / End Shift</button>
+                                    </div>
+                                </div>
+
+                                <!-- Minimal Quantity Form -->
+                                <form id="qrQuantityForm">
+                                    <div style="font-size:0.78rem;color:var(--text-secondary);margin-bottom:0.35rem;">Quantity Movement</div>
+                                    <div class="qr-quick-tap-row">
+                                        <button type="button" class="btn-grid-action qr-qty-tap" data-delta="1">+1</button>
+                                        <button type="button" class="btn-grid-action qr-qty-tap" data-delta="5">+5</button>
+                                        <button type="button" class="btn-grid-action qr-qty-tap" data-delta="10">+10</button>
+                                        <input type="number" id="qrQtyInput" min="1" step="1" value="1" required style="min-height:44px;text-align:center;font-weight:700;">
+                                    </div>
+                                    <button type="submit" id="qrQtySubmitBtn" class="btn-primary" style="width:100%;margin-top:0.75rem;">Submit Quantity</button>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Sandbox Stock Snapshot -->
+                    <div id="qrSandboxStockStrip" class="qr-sandbox-stock-strip"></div>
+                </div>
+
+                <!-- Printable Green/Blue QR Labels Panel -->
+                <div id="qrLabelsDrawer" class="table-container" style="display:none;padding:1.25rem;margin-bottom:1.5rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+                        <div>
+                            <h3 style="margin:0;color:var(--text-primary);font-size:1rem;">Physical QR Labels (Green = Production Table, Blue = Dispatch Gate)</h3>
+                            <span style="font-size:0.78rem;color:var(--text-secondary);">Print and mount color-coded labels at each station.</span>
+                        </div>
+                        <div style="display:flex;gap:0.5rem;">
+                            <button type="button" id="qrPrintLabelsBtn" class="btn-primary">Print Labels</button>
+                            <button type="button" id="closeQrLabelsBtn" class="btn-grid-action">Close</button>
+                        </div>
+                    </div>
+                    <div id="qrLabelsGrid" class="qr-labels-grid"></div>
+                </div>
+
+                <!-- Geofence Setup (Super Admin Only — temporarily commented out)
+                <div id="geofenceSetupCard" class="table-container" style="padding:1.25rem;margin-bottom:1.5rem;">
+                    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
+                        <div>
+                            <h3 style="margin:0;color:var(--text-primary);font-size:1.05rem;">Geofence Setup (Super Admin Only)</h3>
+                            <span style="font-size:0.78rem;color:var(--text-secondary);">One-time site coordinates stored in local sandbox (no Firestore writes).</span>
+                        </div>
+                        <div style="display:flex;gap:0.5rem;flex-wrap:wrap;">
+                            <button type="button" id="gfNewZoneBtn" class="btn-grid-action">+ New Zone</button>
+                            <button type="button" id="gfCaptureLocationBtn" class="btn-primary">Save Current Location as Geofence</button>
+                        </div>
+                    </div>
+                    <form id="geofenceSetupForm">
+                        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:0.85rem;">
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="geofenceZoneSelect">Select Zone</label>
+                                <select id="geofenceZoneSelect"></select>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="gfZoneIdInput">Zone ID</label>
+                                <input type="text" id="gfZoneIdInput" required placeholder="production">
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="gfZoneLabelInput">Zone Label</label>
+                                <input type="text" id="gfZoneLabelInput" required placeholder="Production & Packing Unit">
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="gfLatInput">Latitude</label>
+                                <input type="number" id="gfLatInput" step="any" required>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="gfLngInput">Longitude</label>
+                                <input type="number" id="gfLngInput" step="any" required>
+                            </div>
+                            <div class="form-group" style="margin-bottom:0;">
+                                <label for="gfRadiusInput">Radius (Meters)</label>
+                                <input type="number" id="gfRadiusInput" min="10" max="10000" step="1" required>
+                            </div>
+                        </div>
+                        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;margin-top:0.85rem;">
+                            <div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap;">
+                                <label class="toggle-label" style="margin:0;">
+                                    <input type="checkbox" id="gfAllowProdCheck" style="width:auto;accent-color:var(--accent-color);">
+                                    <span>Allow PRODUCTION (PROD_*)</span>
+                                </label>
+                                <label class="toggle-label" style="margin:0;">
+                                    <input type="checkbox" id="gfAllowDelivCheck" style="width:auto;accent-color:var(--accent-color);">
+                                    <span>Allow DELIVERY (DELIV_*)</span>
+                                </label>
+                            </div>
+                            <div style="display:flex;gap:0.5rem;">
+                                <button type="submit" id="gfSaveZoneBtn" class="btn-primary">Save Zone Settings</button>
+                                <button type="button" id="gfDeleteZoneBtn" class="btn-danger">Delete Zone</button>
+                            </div>
+                        </div>
+                    </form>
+                </div>
+                -->
 
                 <div class="table-container">
                     <table id="usersTable">
@@ -348,6 +556,54 @@
                         </tbody>
                     </table>
                 </div>
+
+                <!-- QR Production Shifts & 7-Column Movement Calendar (Disconnected Local Sandbox) -->
+                <div id="qrTrackerPanel" style="margin-top:2rem;display:grid;gap:1.5rem;">
+                    <div class="recent-logs-section">
+                        <div class="recent-logs-header" style="flex-wrap:wrap;gap:0.5rem;">
+                            <div>
+                                <h3 style="margin:0;">Active / On-Shift &amp; QR Production Tasks</h3>
+                                <span style="font-size:0.78rem;color:var(--text-secondary);">Local sandbox shifts (live elapsed minutes update every 60s; disconnected from Firestore).</span>
+                            </div>
+                        </div>
+                        <div id="qrActiveShiftStrip" class="qr-active-shift-strip"></div>
+                        <div class="table-container" style="margin-top:0.85rem;">
+                            <table id="qrShiftsTable">
+                                <thead>
+                                    <tr>
+                                        <th>Employee</th>
+                                        <th>Item</th>
+                                        <th>QR Code</th>
+                                        <th>Status</th>
+                                        <th>Entry</th>
+                                        <th>Exit</th>
+                                        <th>Duration</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="qrShiftsBody"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="recent-logs-section">
+                        <div class="recent-logs-header" style="flex-wrap:wrap;gap:0.75rem;">
+                            <div>
+                                <h3 style="margin:0;">Monthly QR Stock Movements (Sandbox Calendar)</h3>
+                                <span id="qrCalendarMonthLabel" style="font-size:0.82rem;color:var(--primary-color);font-weight:600;"></span>
+                            </div>
+                            <div style="display:flex;gap:0.5rem;align-items:center;">
+                                <button type="button" id="qrCalPrevBtn" class="btn-stepper" title="Previous Calendar Month">&#8592;</button>
+                                <button type="button" id="qrCalNextBtn" class="btn-stepper" title="Next Calendar Month">&#8594;</button>
+                            </div>
+                        </div>
+                        <div class="qr-calendar-weekdays">
+                            <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+                        </div>
+                        <div id="qrCalendarGrid" class="qr-calendar-grid"></div>
+                        <div id="qrCalendarDayDetail" class="qr-calendar-day-detail" style="display:none;"></div>
+                    </div>
+                </div>
             </section>
             <!-- ===========================
                  WAGES SECTION
@@ -485,235 +741,267 @@
             </section>
 
             <!-- ===========================
-                 MEMBER PAYMENTS SECTION (Temporarily Commented Out)
-                 ===========================
-            <section id="member-payments-section" class="page-section">
-                <div class="warehouse-header"
-                    style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 1rem;">
+                 MEMBER PAYMENTS SECTION
+                 =========================== -->
+            <section id="member-payments-section" class="page-section mp-light-canvas">
+                <div class="mp-page-header">
                     <div>
-                        <h2 class="warehouse-title">Member Payments</h2>
-                        <p class="warehouse-subtitle">Record wage disbursements, member loans, loan repayments, and
-                            personal expense reimbursements across all months.</p>
+                        <h2 class="mp-page-title">Member Payments</h2>
                     </div>
-                    <div class="filter-group" style="min-width: 240px;">
-                        <span id="mpReadOnlyBadge"
-                            style="display: none; padding: 0.25rem 0.6rem; border-radius: 12px; font-size: 0.72rem; font-weight: 600; background: rgba(148, 163, 184, 0.14); color: var(--text-secondary); border: 1px solid var(--border-color);">View
-                            Only</span>
-                        <span class="filter-label">Member:</span>
-                        <select id="memberPaymentMemberSelect" class="select-filter" style="min-width: 190px;">
-                            <option value="">Select Member...</option>
-                        </select>
+                    <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                        <span id="mpOfflineBadge" class="mp-offline-pill" style="display: none;">Offline Test DB (Firestore Disconnected)</span>
+                        <button type="button" id="mpResetOfflineBtn" class="mp-tab-btn"
+                            style="display: none; min-height: 30px; padding: 0.25rem 0.65rem; font-size: 0.75rem;">Reset Test Data</button>
+                        <span id="mpReadOnlyBadge" class="mp-readonly-pill" style="display: none;">View Only</span>
                     </div>
                 </div>
 
-                <div class="tracker-dashboard">
-                    <div class="metric-cards"
-                        style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1rem; margin-bottom: 1.5rem;">
-                        <div class="metric-box">
-                            <div class="metric-label">Wages Due</div>
-                            <div class="metric-value" id="mpWagesDue" style="color: var(--primary-color);">₹0.00</div>
-                            <div id="mpWagesMeta"
-                                style="font-size: 0.72rem; color: var(--text-secondary); margin-top: 0.25rem;">Earned
-                                ₹0.00 − Paid ₹0.00</div>
+                <div class="mp-tabs" role="tablist" aria-label="Member Payments views">
+                    <button type="button" id="mpTabSettlementBtn" class="mp-tab-btn active" role="tab"
+                        aria-selected="true" aria-controls="mpSettlementTabPanel">Employee Settlement</button>
+                    <button type="button" id="mpTabPayRunBtn" class="mp-tab-btn" role="tab"
+                        aria-selected="false" aria-controls="mpPayRunTabPanel">Pay Roll</button>
+                </div>
+
+                <!-- Employee Settlement Tab (Default) -->
+                <div id="mpSettlementTabPanel" role="tabpanel" aria-labelledby="mpTabSettlementBtn">
+                    <h3 class="mp-section-subheading">Employee settlement</h3>
+
+                    <!-- Horizontal Employee Chips (Hidden Scrollbar) -->
+                    <div class="mp-employee-bar">
+                        <div id="mpMemberChipRow" class="mp-employee-chips" role="listbox"
+                            aria-label="Select employee"></div>
+                        <select id="memberPaymentMemberSelect" class="mp-sr-select" aria-label="Selected employee">
+                            <option value="">Select Member...</option>
+                        </select>
+                    </div>
+
+                    <!-- Two-Column Hero & Balance Breakdown Grid -->
+                    <div class="mp-overview-grid">
+                        <!-- Left: Deep Forest Emerald Wages Hero Card -->
+                        <div class="mp-hero-card">
+                            <div class="mp-hero-top">
+                                <div class="mp-hero-identity">
+                                    <span id="mpSelectedEmployeeLabel">Select an employee</span>
+                                    <span id="mpSelectedEmployeeIdTag" class="mp-hero-id-sep"></span>
+                                </div>
+                                <span id="mpWagesStatusBadge" class="mp-status-pill unpaid" style="display: none;">Outstanding</span>
+                            </div>
+                            <div class="mp-hero-subtitle">Wages still due</div>
+                            <div id="mpHeroWagesDue" class="mp-hero-amount">₹0</div>
+                            <div class="mp-hero-bottom">
+                                <div class="mp-hero-progress" aria-hidden="true">
+                                    <div id="mpHeroProgressBar" class="mp-hero-progress-bar" style="width: 0%;"></div>
+                                </div>
+                                <div class="mp-hero-footer">
+                                    <span id="mpWagesMeta">Earned ₹0</span>
+                                    <span id="mpHeroPaidMeta">Paid ₹0</span>
+                                </div>
+                            </div>
                         </div>
-                        <div class="metric-box">
-                            <div class="metric-label">Loan Due</div>
-                            <div class="metric-value" id="mpLoansDue" style="color: var(--warn-color);">₹0.00</div>
-                            <div id="mpLoansMeta"
-                                style="font-size: 0.72rem; color: var(--text-secondary); margin-top: 0.25rem;">Lent
-                                ₹0.00 − Repaid ₹0.00</div>
-                        </div>
-                        <div class="metric-box">
-                            <div class="metric-label">Expenses Due</div>
-                            <div class="metric-value" id="mpExpensesDue" style="color: var(--accent-color);">₹0.00</div>
-                            <div id="mpExpensesMeta"
-                                style="font-size: 0.72rem; color: var(--text-secondary); margin-top: 0.25rem;">Spent
-                                ₹0.00 − Reimbursed ₹0.00</div>
-                        </div>
-                        <div class="metric-box">
-                            <div class="metric-label">Total Owed</div>
-                            <div class="metric-value" id="mpTotalOwed" style="color: var(--text-primary);">₹0.00</div>
-                            <div id="mpTotalMeta"
-                                style="font-size: 0.72rem; color: var(--text-secondary); margin-top: 0.25rem;">All-time
-                                net balance</div>
+
+                        <!-- Right: Light Balance Breakdown Card -->
+                        <div class="mp-breakdown-card">
+                            <h4 class="mp-breakdown-title">Balance breakdown</h4>
+
+                            <div class="mp-breakdown-row">
+                                <div class="mp-breakdown-line">
+                                    <span class="mp-breakdown-label">Wages due</span>
+                                    <div class="mp-breakdown-value-wrap">
+                                        <strong id="mpWagesDue" class="mp-breakdown-amount">₹0</strong>
+                                        <button type="button" id="mpEditWagesBtn" class="mp-card-edit-btn js-inline-edit-btn"
+                                            data-edit-category="wage" title="Edit Wages due inline"
+                                            aria-label="Edit Wages due">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="mpEditWagesWrap" class="mp-inline-edit" style="display: none;">
+                                    <input type="number" id="mpEditWagesInput" step="0.01" min="0" class="mp-inline-input"
+                                        aria-label="New Wages due amount (₹)">
+                                    <input type="text" id="mpEditWagesNote" placeholder="Adjustment note (optional)"
+                                        class="mp-inline-note">
+                                    <div class="mp-inline-btns">
+                                        <button type="button" class="mp-inline-save-cta js-inline-save-btn"
+                                            data-edit-category="wage">Save</button>
+                                        <button type="button" class="mp-inline-cancel-cta js-inline-cancel-btn"
+                                            data-edit-category="wage">Cancel</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="mp-breakdown-row">
+                                <div class="mp-breakdown-line">
+                                    <span class="mp-breakdown-label">Approved reimbursements due</span>
+                                    <div class="mp-breakdown-value-wrap">
+                                        <strong id="mpExpensesDue" class="mp-breakdown-amount">₹0</strong>
+                                        <button type="button" id="mpEditExpensesBtn" class="mp-card-edit-btn js-inline-edit-btn"
+                                            data-edit-category="expense" title="Edit Approved reimbursements due inline"
+                                            aria-label="Edit Approved reimbursements due">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="mpEditExpensesWrap" class="mp-inline-edit" style="display: none;">
+                                    <input type="number" id="mpEditExpensesInput" step="0.01" min="0"
+                                        class="mp-inline-input" aria-label="New Reimbursements due amount (₹)">
+                                    <input type="text" id="mpEditExpensesNote" placeholder="Adjustment note (optional)"
+                                        class="mp-inline-note">
+                                    <div class="mp-inline-btns">
+                                        <button type="button" class="mp-inline-save-cta js-inline-save-btn"
+                                            data-edit-category="expense">Save</button>
+                                        <button type="button" class="mp-inline-cancel-cta js-inline-cancel-btn"
+                                            data-edit-category="expense">Cancel</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="mp-breakdown-row mp-breakdown-row-last">
+                                <div class="mp-breakdown-line">
+                                    <span class="mp-breakdown-label">Employee loan still owed</span>
+                                    <div class="mp-breakdown-value-wrap">
+                                        <strong id="mpLoansDue" class="mp-breakdown-amount">₹0</strong>
+                                        <button type="button" id="mpEditLoansBtn" class="mp-card-edit-btn js-inline-edit-btn"
+                                            data-edit-category="loan" title="Edit Employee loan still owed inline"
+                                            aria-label="Edit Employee loan still owed">
+                                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div id="mpEditLoansWrap" class="mp-inline-edit" style="display: none;">
+                                    <input type="number" id="mpEditLoansInput" step="0.01" min="0" class="mp-inline-input"
+                                        aria-label="New Loan due amount (₹)">
+                                    <input type="text" id="mpEditLoansNote" placeholder="Adjustment note (optional)"
+                                        class="mp-inline-note">
+                                    <div class="mp-inline-btns">
+                                        <button type="button" class="mp-inline-save-cta js-inline-save-btn"
+                                            data-edit-category="loan">Save</button>
+                                        <button type="button" class="mp-inline-cancel-cta js-inline-cancel-btn"
+                                            data-edit-category="loan">Cancel</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="mp-breakdown-total">
+                                <span>Total outstanding</span>
+                                <strong id="mpTotalOwed">₹0</strong>
+                            </div>
                         </div>
                     </div>
 
-                    <div id="mpAmbiguousWrap"
-                        style="display: none; margin-bottom: 1.5rem; padding: 1rem; border-radius: 8px; border: 1px solid rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.08);">
-                        <div style="font-weight: 600; color: var(--warn-color); margin-bottom: 0.4rem;">Ambiguous
-                            Historical Work Records</div>
-                        <p style="font-size: 0.82rem; color: var(--text-secondary); margin-bottom: 0.75rem;">
+                    <!-- Sole Action Button under Balance Cards -->
+                    <div id="mpRecordCard" class="mp-action-bar">
+                        <button type="button" id="mpOpenPayModalBtn" class="mp-record-cta">Record payment</button>
+                    </div>
+
+                    <div id="mpAmbiguousWrap" class="mp-ambiguous-panel" style="display: none;">
+                        <div class="mp-ambiguous-title">Ambiguous Historical Work Records</div>
+                        <p class="mp-ambiguous-desc">
                             These legacy name-only task logs match more than one team member by name and are excluded
                             until an owner is assigned individually.
                         </p>
                         <div id="mpAmbiguousList" style="display: grid; gap: 0.6rem;"></div>
                     </div>
 
-                    <div style="display: grid; grid-template-columns: 1fr; gap: 1.75rem;">
-                        <div id="mpRecordCard" class="table-container" style="padding: 1.25rem;">
-                            <div
-                                style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
-                                <div>
-                                    <h3 style="margin: 0; color: var(--text-primary); font-size: 1.05rem;">Record
-                                        Transaction</h3>
-                                    <span style="font-size: 0.78rem; color: var(--text-secondary);">Records money
-                                        transferred elsewhere (no bank transfer initiated).</span>
+                    <!-- Settlement History Panel -->
+                    <div id="mpSettlementHistoryWrap" class="mp-history-panel">
+                        <div class="mp-history-header">
+                            <h3 class="mp-history-title">Settlement history</h3>
+                            <div class="mp-history-filters">
+                                <div class="filter-group">
+                                    <span class="filter-label">Category:</span>
+                                    <select id="mpHistoryCategoryFilter" class="mp-light-select">
+                                        <option value="all">All</option>
+                                        <option value="wages">Wages</option>
+                                        <option value="expenses">Reimbursements</option>
+                                        <option value="loans">Loans</option>
+                                        <option value="adjustments">Adjustments</option>
+                                        <option value="reversals">Reversals</option>
+                                    </select>
                                 </div>
-                                <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
-                                    <button type="button" id="mpOpenPayModalBtn" class="btn-primary"
-                                        style="padding: 0.45rem 0.85rem; font-size: 0.8rem;">Record Payment</button>
-                                    <button type="button" id="mpOpenExpenseModalBtn" class="btn-grid-action"
-                                        style="padding: 0.45rem 0.85rem; font-size: 0.8rem;">Log Expense</button>
-                                    <button type="button" id="mpOpenLoanModalBtn" class="btn-grid-action"
-                                        style="padding: 0.45rem 0.85rem; font-size: 0.8rem;">Record Loan</button>
+                                <div class="filter-group">
+                                    <span class="filter-label">Method:</span>
+                                    <select id="mpHistoryMethodFilter" class="mp-light-select">
+                                        <option value="all">All Methods</option>
+                                        <option value="Cash">Cash</option>
+                                        <option value="UPI">UPI</option>
+                                        <option value="Bank Transfer">Bank Transfer</option>
+                                        <option value="Adjustment">Adjustment</option>
+                                        <option value="Other">Other</option>
+                                    </select>
                                 </div>
                             </div>
-                            <div id="mpReadOnlyNotice"
-                                style="display: none; margin-bottom: 1rem; padding: 0.75rem 1rem; border-radius: 6px; background: rgba(148, 163, 184, 0.1); border: 1px solid var(--border-color); color: var(--text-secondary); font-size: 0.85rem;">
-                                View-only access: Only Super Admins can record new member transactions.
-                            </div>
-                            <form id="memberPaymentForm">
-                                <div
-                                    style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem;">
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpKindSelect">Type</label>
-                                        <select id="mpKindSelect" required>
-                                            <option value="wagePayment">Wage Paid (Wages)</option>
-                                            <option value="loan">Member Lent Money (Loan)</option>
-                                            <option value="loanPayment">Loan Repaid to Member</option>
-                                            <option value="expense">Expense Logged</option>
-                                            <option value="expensePayment">Expense Reimbursed</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpAmountInput">Amount (₹)</label>
-                                        <input type="number" id="mpAmountInput" step="0.01" min="0.01"
-                                            placeholder="0.00" required>
-                                    </div>
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpDateInput">Date</label>
-                                        <input type="date" id="mpDateInput" required>
-                                    </div>
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpMethodSelect">Method</label>
-                                        <select id="mpMethodSelect" required>
-                                            <option value="Cash">Cash</option>
-                                            <option value="UPI">UPI</option>
-                                            <option value="Bank Transfer">Bank Transfer</option>
-                                            <option value="Other">Other</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div id="mpInlineExpenseFields"
-                                    style="display: none; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; margin-top: 1rem;">
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpExpenseCategorySelect">Expense Category</label>
-                                        <select id="mpExpenseCategorySelect">
-                                            <option value="rickshaw">Rickshaw</option>
-                                            <option value="fuel">Fuel</option>
-                                            <option value="water">Water</option>
-                                            <option value="materials">Materials</option>
-                                            <option value="other">Other</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpExpensePayerSelect">Paid By</label>
-                                        <select id="mpExpensePayerSelect">
-                                            <option value="member">Member (Personal Funds)</option>
-                                            <option value="business_cash">Business Cash (Cost Only)</option>
-                                            <option value="existing_loan">Existing Loan (Cost Only)</option>
-                                            <option value="mixed">Mixed Funding (Split)</option>
-                                        </select>
-                                    </div>
-                                    <div id="mpInlineBusinessAmountWrap" class="form-group"
-                                        style="margin-bottom: 0; display: none;">
-                                        <label for="mpExpenseBusinessAmountInput">Business Paid Portion (₹)</label>
-                                        <input type="number" id="mpExpenseBusinessAmountInput" step="0.01" min="0"
-                                            placeholder="0.00">
-                                    </div>
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpExpenseTaskSelect">Linked Task (Optional)</label>
-                                        <select id="mpExpenseTaskSelect">
-                                            <option value="">None</option>
-                                        </select>
-                                    </div>
-                                </div>
-                                <div
-                                    style="display: grid; grid-template-columns: 1fr auto; gap: 1rem; align-items: end; margin-top: 1rem;">
-                                    <div class="form-group" style="margin-bottom: 0;">
-                                        <label for="mpNoteInput">Reference / Note (Optional)</label>
-                                        <input type="text" id="mpNoteInput"
-                                            placeholder="e.g., Fuel paid personally, UPI ref #1234">
-                                    </div>
-                                    <button type="submit" id="mpSubmitBtn" class="btn-primary"
-                                        style="min-width: 160px; height: 42px;">Save Transaction</button>
-                                </div>
-                                <div id="mpInlinePreviewBox"
-                                    style="display: none; margin-top: 0.75rem; padding: 0.65rem 0.85rem; border-radius: 6px; background: rgba(45, 212, 191, 0.08); border: 1px solid rgba(45, 212, 191, 0.25); font-size: 0.8rem; color: var(--text-primary);">
-                                </div>
-                                <small
-                                    style="display: block; margin-top: 0.75rem; color: var(--text-secondary); font-size: 0.78rem;">
-                                    For fuel, delivery charges, or materials, record only the portion paid from personal
-                                    funds. Spending previously lent business funds creates no second debt.
-                                </small>
-                            </form>
                         </div>
 
-                        <div>
-                            <div
-                                style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 0.85rem;">
-                                <h3 style="margin: 0; color: var(--text-primary); font-size: 1.05rem;">Payment &amp;
-                                    Balance History</h3>
-                                <div style="display: flex; gap: 0.75rem; flex-wrap: wrap; align-items: center;">
-                                    <div class="filter-group">
-                                        <span class="filter-label">Category:</span>
-                                        <select id="mpHistoryCategoryFilter" class="select-filter">
-                                            <option value="all">All</option>
-                                            <option value="wages">Wages</option>
-                                            <option value="expenses">Expenses</option>
-                                            <option value="loans">Loans</option>
-                                            <option value="reversals">Reversals</option>
-                                        </select>
-                                    </div>
-                                    <div class="filter-group">
-                                        <span class="filter-label">Method:</span>
-                                        <select id="mpHistoryMethodFilter" class="select-filter">
-                                            <option value="all">All Methods</option>
-                                            <option value="Cash">Cash</option>
-                                            <option value="UPI">UPI</option>
-                                            <option value="Bank Transfer">Bank Transfer</option>
-                                            <option value="Other">Other</option>
-                                        </select>
-                                    </div>
+                        <div id="mpReceiptBlocksList" class="mp-receipt-list"></div>
+
+                        <div style="display: flex; justify-content: center; margin-top: 0.85rem;">
+                            <button type="button" id="mpHistoryLoadMoreBtn" class="mp-tab-btn"
+                                style="display: none;">Show More Receipts</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Pay Roll Secondary Tab -->
+                <div id="mpPayRunTabPanel" role="tabpanel" aria-labelledby="mpTabPayRunBtn" style="display: none;">
+                    <div class="mp-history-panel mp-payroll-card">
+                        <div class="mp-payrun-head">
+                            <div>
+                                <h3 class="mp-payroll-title">Pay roll</h3>
+                                <p id="mpPayRunDraftMeta" class="mp-payroll-subtitle">Draft &middot; live tracker balances</p>
+                                <p class="mp-payroll-subtitle">Includes wages and approved reimbursements. Record loan repayments in Employee Settlement.</p>
+                                <div id="mpPayRunCountLine" class="mp-payroll-count">0 employees &middot; ₹0</div>
+                            </div>
+                            <div class="mp-payroll-header-actions">
+                                <button type="button" id="mpPayRunRefreshBtn" class="mp-tab-btn">Refresh draft</button>
+                                <button type="button" id="mpNewPayRunBtn" class="mp-record-cta">Approve selected</button>
+                            </div>
+                        </div>
+
+                        <!-- Active Per-Employee Transfer Confirmation Controls (Revealed after Approve selected) -->
+                        <div id="mpPayRunTransferDrawer" class="mp-payroll-drawer" style="display: none;">
+                            <div class="mp-payrun-controls">
+                                <div class="form-group" style="margin-bottom: 0;">
+                                    <label for="mpPayRunDateInput">Payment Date</label>
+                                    <input type="date" id="mpPayRunDateInput" class="mp-inline-input">
+                                </div>
+                                <div class="form-group" style="margin-bottom: 0;">
+                                    <label for="mpPayRunMethodSelect">Transfer Method</label>
+                                    <select id="mpPayRunMethodSelect" class="mp-light-select" style="width: 100%;">
+                                        <option value="UPI">UPI</option>
+                                        <option value="Bank Transfer">Bank Transfer</option>
+                                        <option value="Cash">Cash</option>
+                                        <option value="Other">Other</option>
+                                    </select>
+                                </div>
+                                <div class="form-group" style="margin-bottom: 0;">
+                                    <label for="mpPayRunRefPrefixInput">Batch Reference Prefix (Optional)</label>
+                                    <input type="text" id="mpPayRunRefPrefixInput" class="mp-inline-input" placeholder="e.g., PR-DEC14">
                                 </div>
                             </div>
-                            <div class="table-container">
-                                <table id="mpHistoryTable">
-                                    <thead>
-                                        <tr>
-                                            <th>Date</th>
-                                            <th>Type</th>
-                                            <th>Method</th>
-                                            <th>Details &amp; Cleared Items</th>
-                                            <th>Before &rarr; Due</th>
-                                            <th>Amount (₹)</th>
-                                            <th>Action</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody id="mpHistoryBody">
-                                    </tbody>
-                                </table>
-                            </div>
-                            <div style="display: flex; justify-content: center; margin-top: 0.75rem;">
-                                <button type="button" id="mpHistoryLoadMoreBtn" class="btn-grid-action"
-                                    style="display: none;">Show More History</button>
-                            </div>
+                            <div id="mpPayRunSummaryStrip" class="mp-payrun-summary"></div>
+                        </div>
+
+                        <div class="mp-payroll-table-wrap">
+                            <table id="mpPayRunTable" class="mp-light-table">
+                                <thead>
+                                    <tr>
+                                        <th class="mp-col-check">
+                                            <input type="checkbox" id="mpPayRunSelectAll" class="mp-payrun-checkbox" aria-label="Select all payable employees">
+                                        </th>
+                                        <th>Employee</th>
+                                        <th>Wages due</th>
+                                        <th>Reimbursements</th>
+                                        <th>Status</th>
+                                        <th>Action</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="mpPayRunBody"></tbody>
+                            </table>
                         </div>
                     </div>
                 </div>
             </section>
-            -->
         </div>
     </div>
 
@@ -747,7 +1035,7 @@
 
                 <div class="form-group">
                     <label for="wageCategory">Task Category</label>
-                    <select id="wageCategory" required onchange="toggleWageFields()">
+                    <select id="wageCategory" required>
                         <option value="production" selected>Production</option>
                         <option value="delivery">Delivery</option>
                         <option value="meeting">Meeting a Client</option>
@@ -851,7 +1139,7 @@
                 </div>
                 <div class="form-group">
                     <label for="imageUpload">Product Image</label>
-                    <input type="file" id="imageUpload" accept="image/*">
+                    <input type="file" id="imageUpload" accept="image/jpeg,image/png,image/webp">
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                     <div class="form-group">
@@ -898,26 +1186,26 @@
         </div>
     </div>
 
-    <!-- Settlement Action Modal (Temporarily Commented Out)
+    <!-- Settlement Action Modal -->
     <div id="settlementActionModal" class="modal" role="dialog" aria-modal="true"
         aria-labelledby="settlementModalTitle">
         <div class="modal-content settlement-light-dialog">
             <span class="close-btn settlement-light-close" id="closeSettlementModalBtn" tabindex="0"
                 aria-label="Close dialog">&times;</span>
-            <h2 id="settlementModalTitle">Record Payment</h2>
+            <h2 id="settlementModalTitle">Record payment</h2>
+            <div id="smPinnedEmployeeBadge" class="settlement-emp-badge">Selected Employee</div>
+            <div id="smErrorBanner" class="settlement-error-banner" style="display: none;" role="alert"></div>
             <form id="settlementModalForm">
                 <div class="form-group">
-                    <label for="smKindSelect">Settlement Action</label>
+                    <label for="smKindSelect">Settlement Category</label>
                     <select id="smKindSelect" required>
-                        <option value="wagePayment">Wage Payment</option>
-                        <option value="expensePayment">Expense Reimbursement</option>
-                        <option value="loanPayment">Loan Repayment</option>
-                        <option value="expense">Log Expense</option>
-                        <option value="loan">Record Member Loan</option>
+                        <option value="wagePayment">Wages</option>
+                        <option value="expensePayment">Approved reimbursement</option>
+                        <option value="loanPayment">Loan repayment</option>
                     </select>
                 </div>
                 <div class="form-group">
-                    <label for="smAmountInput">Amount (₹)</label>
+                    <label for="smAmountInput">Amount already paid (₹)</label>
                     <input type="number" id="smAmountInput" step="0.01" min="0.01" placeholder="0.00" required>
                 </div>
                 <div id="smTargetItemGroup" class="form-group" style="display: none;">
@@ -926,67 +1214,33 @@
                         <option value="">Oldest open items first (Auto)</option>
                     </select>
                 </div>
-                <div id="smExpenseFields" style="display: none;">
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
-                        <div class="form-group">
-                            <label for="smExpenseCategorySelect">Category</label>
-                            <select id="smExpenseCategorySelect">
-                                <option value="rickshaw">Rickshaw</option>
-                                <option value="fuel">Fuel</option>
-                                <option value="water">Water</option>
-                                <option value="materials">Materials</option>
-                                <option value="other">Other</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label for="smExpensePayerSelect">Payer</label>
-                            <select id="smExpensePayerSelect">
-                                <option value="member">Member (Personal)</option>
-                                <option value="business_cash">Business Cash</option>
-                                <option value="existing_loan">Existing Loan</option>
-                                <option value="mixed">Mixed Funding</option>
-                            </select>
-                        </div>
-                    </div>
-                    <div id="smBusinessAmountGroup" class="form-group" style="display: none;">
-                        <label for="smExpenseBusinessAmountInput">Business Cash Portion (₹)</label>
-                        <input type="number" id="smExpenseBusinessAmountInput" step="0.01" min="0" placeholder="0.00">
-                    </div>
-                    <div class="form-group">
-                        <label for="smExpenseTaskSelect">Link Task (Optional)</label>
-                        <select id="smExpenseTaskSelect">
-                            <option value="">None</option>
-                        </select>
-                    </div>
-                </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
                     <div class="form-group">
-                        <label for="smDateInput">Effective Date</label>
+                        <label for="smDateInput">Payment Date</label>
                         <input type="date" id="smDateInput" required>
                     </div>
                     <div class="form-group">
                         <label for="smMethodSelect">Method</label>
                         <select id="smMethodSelect" required>
-                            <option value="Cash">Cash</option>
                             <option value="UPI">UPI</option>
+                            <option value="Cash">Cash</option>
                             <option value="Bank Transfer">Bank Transfer</option>
                             <option value="Other">Other</option>
                         </select>
                     </div>
                 </div>
                 <div class="form-group">
-                    <label for="smNoteInput">Reference / Note (Optional)</label>
-                    <input type="text" id="smNoteInput" placeholder="e.g., UPI Ref / Bill #">
+                    <label for="smNoteInput">Bank / UPI Reference (Optional)</label>
+                    <input type="text" id="smNoteInput" placeholder="e.g., UPI Ref #42981 or Bank UTR">
                 </div>
                 <div id="smPreviewBox" class="settlement-preview-box"></div>
                 <div style="display: flex; gap: 0.75rem; margin-top: 1rem;">
-                    <button type="submit" id="smSubmitBtn" class="settlement-save-btn">Save</button>
+                    <button type="submit" id="smSubmitBtn" class="settlement-save-btn">Save payment</button>
                     <button type="button" id="smCancelBtn" class="settlement-cancel-btn">Cancel</button>
                 </div>
             </form>
         </div>
     </div>
-    -->
 
     <!-- Alert Settings Modal -->
     <div id="notifModal" class="modal">
@@ -1020,7 +1274,7 @@
     <!-- Toast Notification Container -->
     <div id="toastContainer" class="toast-container"></div>
 
-    <script src="script.js"></script>
+    <script src="../js/script.js"></script>
 </body>
 
 </html>
