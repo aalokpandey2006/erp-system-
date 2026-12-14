@@ -516,7 +516,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (doc.exists && doc.data().content) {
                 editor.value = doc.data().content;
             } else {
-                const res = await fetch('../DESIGN.md');
+                const res = await fetch('DESIGN.md');
                 if (res.ok) editor.value = await res.text();
             }
         } catch (e) { console.error("Error loading design", e); }
@@ -5153,7 +5153,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Register lightweight PWA service worker on HTTP(S) origins only
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && window.location && /^https?:$/.test(window.location.protocol)) {
-        navigator.serviceWorker.register('../sw.js').catch(err => {
+        navigator.serviceWorker.register('./sw.js').catch(err => {
             console.debug('Service worker registration skipped:', err);
         });
     }

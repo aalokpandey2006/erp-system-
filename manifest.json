@@ -2,7 +2,7 @@
   "name": "Inventory Manager - WorkSync Enterprise",
   "short_name": "WorkSync",
   "description": "WorkSync Enterprise inventory, worker QR check-in/out, geofenced production & dispatch tracking.",
-  "start_url": "./html/index.html",
+  "start_url": "./index.html",
   "display": "standalone",
   "background_color": "#24272b",
   "theme_color": "#2dd4bf",

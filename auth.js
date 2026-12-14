@@ -1,5 +1,5 @@
 /**
- * Shared client controller for Login and Registration pages (js/auth.js).
+ * Shared client controller for Login and Registration pages (auth.js).
  * Note: Production deployments should migrate passwords & role checks to Firebase Auth
  * with Firestore Security Rules enforcing request.auth.uid.
  */
